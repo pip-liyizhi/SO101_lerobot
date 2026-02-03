@@ -1,0 +1,36 @@
+# 如何查看 Diffusion Policy 训练进度（两小时内看到数据加载完毕、模型跑起来）
+
+## 当前训练已启动
+
+训练已在后台运行，使用 9 轮合并数据集，目标 50000 步，batch_size=16。
+
+## 实时看日志
+
+在终端执行（把日期时间换成你实际日志文件名里的）：
+
+  tail -f "/home/leaprobotics002/project/lerobot/Diffusion Policy/logs/diffusion_9rounds_20260129_140307.log"
+
+或查看该目录下最新的 .log 文件：
+
+  ls -lt "/home/leaprobotics002/project/lerobot/Diffusion Policy/logs/"
+  tail -f "/home/leaprobotics002/project/lerobot/Diffusion Policy/logs/上面列出的最新文件"
+
+## 关键日志含义
+
+- "Creating dataset" / "Creating policy" → 数据与模型在创建
+- "Start offline training on a fixed dataset" → 数据加载完毕，训练循环已开始（模型开始跑）
+- "Checkpoint policy after step N" → 第 N 步已跑完并保存了 checkpoint
+
+## 输出目录
+
+checkpoint 会保存在：
+
+  /home/leaprobotics002/project/lerobot/Diffusion Policy/output/diffusion_9rounds_20260129_140307/
+
+（具体以日志里 output_dir 为准）
+
+## 确认进程在跑
+
+  ps aux | grep lerobot_train_enhanced
+
+有 python my_scripts/lerobot_train_enhanced.py 且带 diffusion 参数即表示训练在跑。

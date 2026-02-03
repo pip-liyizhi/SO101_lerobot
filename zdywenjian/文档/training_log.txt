@@ -1,0 +1,1 @@
+nohup: 无法运行命令 './my_scripts/train_pi05_smart_v2.sh': 没有那个文件或目录

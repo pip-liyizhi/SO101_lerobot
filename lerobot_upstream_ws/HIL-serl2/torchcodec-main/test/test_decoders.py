@@ -1,0 +1,2319 @@
+# Copyright (c) Meta Platforms, Inc. and affiliates.
+# All rights reserved.
+#
+# This source code is licensed under the BSD-style license found in the
+# LICENSE file in the root directory of this source tree.
+
+import contextlib
+import gc
+from functools import partial
+
+import numpy
+import pytest
+import torch
+from torchcodec import _core, FrameBatch
+from torchcodec.decoders import (
+    AudioDecoder,
+    AudioStreamMetadata,
+    set_cuda_backend,
+    VideoDecoder,
+    VideoStreamMetadata,
+)
+from torchcodec.decoders._decoder_utils import _get_cuda_backend
+
+from .utils import (
+    all_supported_devices,
+    assert_frames_equal,
+    AV1_VIDEO,
+    BT709_FULL_RANGE,
+    cuda_devices,
+    cuda_version_used_for_building_torch,
+    get_ffmpeg_major_version,
+    get_ffmpeg_minor_version,
+    get_python_version,
+    H264_10BITS,
+    H265_10BITS,
+    H265_VIDEO,
+    in_fbcode,
+    make_video_decoder,
+    NASA_AUDIO,
+    NASA_AUDIO_MP3,
+    NASA_AUDIO_MP3_44100,
+    NASA_VIDEO,
+    needs_cuda,
+    needs_ffmpeg_cli,
+    psnr,
+    SINE_16_CHANNEL_S16,
+    SINE_MONO_S16,
+    SINE_MONO_S32,
+    SINE_MONO_S32_44100,
+    SINE_MONO_S32_8000,
+    TEST_SRC_2_720P,
+    TEST_SRC_2_720P_H265,
+    TEST_SRC_2_720P_MPEG4,
+    TEST_SRC_2_720P_VP8,
+    TEST_SRC_2_720P_VP9,
+)
+
+
+class TestDecoder:
+    @pytest.mark.parametrize(
+        "Decoder, asset",
+        (
+            (VideoDecoder, NASA_VIDEO),
+            (AudioDecoder, NASA_AUDIO),
+            (AudioDecoder, NASA_AUDIO_MP3),
+        ),
+    )
+    @pytest.mark.parametrize(
+        "source_kind",
+        (
+            "str",
+            "path",
+            "file_like_rawio",
+            "file_like_bufferedio",
+            "file_like_custom",
+            "bytes",
+            "tensor",
+        ),
+    )
+    def test_create(self, Decoder, asset, source_kind):
+        if source_kind == "str":
+            source = str(asset.path)
+        elif source_kind == "path":
+            source = asset.path
+        elif source_kind == "file_like_rawio":
+            source = open(asset.path, mode="rb", buffering=0)
+        elif source_kind == "file_like_bufferedio":
+            source = open(asset.path, mode="rb", buffering=4096)
+        elif source_kind == "file_like_custom":
+            # This class purposefully does not inherit from io.RawIOBase or
+            # io.BufferedReader. We are testing the case when users pass an
+            # object that has the right methods but is an arbitrary type.
+            class CustomReader:
+                def __init__(self, file):
+                    self._file = file
+
+                def read(self, size: int) -> bytes:
+                    return self._file.read(size)
+
+                def seek(self, offset: int, whence: int) -> int:
+                    return self._file.seek(offset, whence)
+
+            source = CustomReader(open(asset.path, mode="rb", buffering=0))
+        elif source_kind == "bytes":
+            path = str(asset.path)
+            with open(path, "rb") as f:
+                source = f.read()
+        elif source_kind == "tensor":
+            source = asset.to_tensor()
+        else:
+            raise ValueError("Oops, double check the parametrization of this test!")
+
+        decoder = Decoder(source)
+        assert isinstance(decoder.metadata, _core._metadata.StreamMetadata)
+
+    @pytest.mark.parametrize("Decoder", (VideoDecoder, AudioDecoder))
+    def test_create_fails(self, Decoder):
+        with pytest.raises(TypeError, match="Unknown source type"):
+            Decoder(123)
+
+        # stream index that does not exist
+        with pytest.raises(ValueError, match="40 is not a valid stream"):
+            Decoder(NASA_VIDEO.path, stream_index=40)
+
+        # stream index that does exist, but it's not audio or video
+        with pytest.raises(ValueError, match=r"not (a|an) (video|audio) stream"):
+            Decoder(NASA_VIDEO.path, stream_index=2)
+
+        # user mistakenly forgets to specify binary reading when creating a file
+        # like object from open()
+        with pytest.raises(TypeError, match="binary reading?"):
+            Decoder(open(NASA_VIDEO.path))
+
+
+class TestVideoDecoder:
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_metadata(self, seek_mode):
+        decoder = VideoDecoder(NASA_VIDEO.path, seek_mode=seek_mode)
+        assert isinstance(decoder.metadata, VideoStreamMetadata)
+        assert len(decoder) == decoder._num_frames == 390
+
+        assert decoder.stream_index == decoder.metadata.stream_index == 3
+        assert decoder.metadata.duration_seconds == pytest.approx(13.013)
+        assert decoder.metadata.average_fps == pytest.approx(29.970029)
+        assert decoder.metadata.num_frames == 390
+        assert decoder.metadata.height == 270
+        assert decoder.metadata.width == 480
+
+    def test_create_bytes_ownership(self):
+        # Non-regression test for https://github.com/pytorch/torchcodec/issues/720
+        #
+        # Note that the bytes object we use to instantiate the decoder does not
+        # live past the VideoDecoder destructor. That is what we're testing:
+        # that the VideoDecoder takes ownership of the bytes. If it does not,
+        # then we will hit errors when we try to actually decode from the bytes
+        # later on. By the time we actually decode, the reference on the Python
+        # side has gone away, and if we don't have ownership on the C++ side, we
+        # will hit runtime errors or segfaults.
+        #
+        # Also note that if this test fails, OTHER tests will likely
+        # mysteriously fail. That's because a failure in this tests likely
+        # indicates memory corruption, and the memory we corrupt could easily
+        # cause problems in other tests. So if this test fails, fix this test
+        # first.
+        with open(NASA_VIDEO.path, "rb") as f:
+            decoder = VideoDecoder(f.read())
+
+        # Let's ensure that the bytes really go away!
+        gc.collect()
+
+        assert decoder[0] is not None
+        assert decoder[len(decoder) // 2] is not None
+        assert decoder[-1] is not None
+
+    def test_create_fails(self):
+        with pytest.raises(ValueError, match="Invalid seek mode"):
+            VideoDecoder(NASA_VIDEO.path, seek_mode="blah")
+
+    @pytest.mark.parametrize("num_ffmpeg_threads", (1, 4))
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_getitem_int(self, num_ffmpeg_threads, device, seek_mode):
+        decoder, device = make_video_decoder(
+            NASA_VIDEO.path,
+            num_ffmpeg_threads=num_ffmpeg_threads,
+            device=device,
+            seek_mode=seek_mode,
+        )
+
+        ref_frame0 = NASA_VIDEO.get_frame_data_by_index(0).to(device)
+        ref_frame1 = NASA_VIDEO.get_frame_data_by_index(1).to(device)
+        ref_frame180 = NASA_VIDEO.get_frame_data_by_index(180).to(device)
+        ref_frame_last = NASA_VIDEO.get_frame_data_by_index(389).to(device)
+
+        assert_frames_equal(ref_frame0, decoder[0])
+        assert_frames_equal(ref_frame1, decoder[1])
+        assert_frames_equal(ref_frame180, decoder[180])
+        assert_frames_equal(ref_frame_last, decoder[-1])
+
+    def test_getitem_numpy_int(self):
+        decoder = VideoDecoder(NASA_VIDEO.path)
+
+        ref_frame0 = NASA_VIDEO.get_frame_data_by_index(0)
+        ref_frame1 = NASA_VIDEO.get_frame_data_by_index(1)
+        ref_frame180 = NASA_VIDEO.get_frame_data_by_index(180)
+        ref_frame_last = NASA_VIDEO.get_frame_data_by_index(389)
+
+        # test against numpy.int64
+        assert_frames_equal(ref_frame0, decoder[numpy.int64(0)])
+        assert_frames_equal(ref_frame1, decoder[numpy.int64(1)])
+        assert_frames_equal(ref_frame180, decoder[numpy.int64(180)])
+        assert_frames_equal(ref_frame_last, decoder[numpy.int64(-1)])
+
+        # test against numpy.int32
+        assert_frames_equal(ref_frame0, decoder[numpy.int32(0)])
+        assert_frames_equal(ref_frame1, decoder[numpy.int32(1)])
+        assert_frames_equal(ref_frame180, decoder[numpy.int32(180)])
+        assert_frames_equal(ref_frame_last, decoder[numpy.int32(-1)])
+
+        # test against numpy.uint64
+        assert_frames_equal(ref_frame0, decoder[numpy.uint64(0)])
+        assert_frames_equal(ref_frame1, decoder[numpy.uint64(1)])
+        assert_frames_equal(ref_frame180, decoder[numpy.uint64(180)])
+
+        # test against numpy.uint32
+        assert_frames_equal(ref_frame0, decoder[numpy.uint32(0)])
+        assert_frames_equal(ref_frame1, decoder[numpy.uint32(1)])
+        assert_frames_equal(ref_frame180, decoder[numpy.uint32(180)])
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_getitem_slice(self, device, seek_mode):
+        decoder, device = make_video_decoder(
+            NASA_VIDEO.path, device=device, seek_mode=seek_mode
+        )
+
+        # ensure that the degenerate case of a range of size 1 works
+
+        ref0 = NASA_VIDEO.get_frame_data_by_range(0, 1).to(device)
+        slice0 = decoder[0:1]
+        assert slice0.shape == torch.Size(
+            [
+                1,
+                NASA_VIDEO.num_color_channels,
+                NASA_VIDEO.height,
+                NASA_VIDEO.width,
+            ]
+        )
+        assert_frames_equal(ref0, slice0)
+
+        ref4 = NASA_VIDEO.get_frame_data_by_range(4, 5).to(device)
+        slice4 = decoder[4:5]
+        assert slice4.shape == torch.Size(
+            [
+                1,
+                NASA_VIDEO.num_color_channels,
+                NASA_VIDEO.height,
+                NASA_VIDEO.width,
+            ]
+        )
+        assert_frames_equal(ref4, slice4)
+
+        ref8 = NASA_VIDEO.get_frame_data_by_range(8, 9).to(device)
+        slice8 = decoder[8:9]
+        assert slice8.shape == torch.Size(
+            [
+                1,
+                NASA_VIDEO.num_color_channels,
+                NASA_VIDEO.height,
+                NASA_VIDEO.width,
+            ]
+        )
+        assert_frames_equal(ref8, slice8)
+
+        ref180 = NASA_VIDEO.get_frame_data_by_index(180).to(device)
+        slice180 = decoder[180:181]
+        assert slice180.shape == torch.Size(
+            [
+                1,
+                NASA_VIDEO.num_color_channels,
+                NASA_VIDEO.height,
+                NASA_VIDEO.width,
+            ]
+        )
+        assert_frames_equal(ref180, slice180[0])
+
+        # contiguous ranges
+        ref0_9 = NASA_VIDEO.get_frame_data_by_range(0, 9).to(device)
+        slice0_9 = decoder[0:9]
+        assert slice0_9.shape == torch.Size(
+            [
+                9,
+                NASA_VIDEO.num_color_channels,
+                NASA_VIDEO.height,
+                NASA_VIDEO.width,
+            ]
+        )
+        assert_frames_equal(ref0_9, slice0_9)
+
+        ref4_8 = NASA_VIDEO.get_frame_data_by_range(4, 8).to(device)
+        slice4_8 = decoder[4:8]
+        assert slice4_8.shape == torch.Size(
+            [
+                4,
+                NASA_VIDEO.num_color_channels,
+                NASA_VIDEO.height,
+                NASA_VIDEO.width,
+            ]
+        )
+        assert_frames_equal(ref4_8, slice4_8)
+
+        # ranges with a stride
+        ref15_35 = NASA_VIDEO.get_frame_data_by_range(15, 36, 5).to(device)
+        slice15_35 = decoder[15:36:5]
+        assert slice15_35.shape == torch.Size(
+            [
+                5,
+                NASA_VIDEO.num_color_channels,
+                NASA_VIDEO.height,
+                NASA_VIDEO.width,
+            ]
+        )
+        assert_frames_equal(ref15_35, slice15_35)
+
+        ref0_9_2 = NASA_VIDEO.get_frame_data_by_range(0, 9, 2).to(device)
+        slice0_9_2 = decoder[0:9:2]
+        assert slice0_9_2.shape == torch.Size(
+            [
+                5,
+                NASA_VIDEO.num_color_channels,
+                NASA_VIDEO.height,
+                NASA_VIDEO.width,
+            ]
+        )
+        assert_frames_equal(ref0_9_2, slice0_9_2)
+
+        # negative numbers in the slice
+        ref386_389 = NASA_VIDEO.get_frame_data_by_range(386, 390).to(device)
+        slice386_389 = decoder[-4:]
+        assert slice386_389.shape == torch.Size(
+            [
+                4,
+                NASA_VIDEO.num_color_channels,
+                NASA_VIDEO.height,
+                NASA_VIDEO.width,
+            ]
+        )
+        assert_frames_equal(ref386_389, slice386_389)
+
+        # slices with upper bound greater than len(decoder) are supported
+        slice387_389 = decoder[-3:10000].to(device)
+        assert slice387_389.shape == torch.Size(
+            [
+                3,
+                NASA_VIDEO.num_color_channels,
+                NASA_VIDEO.height,
+                NASA_VIDEO.width,
+            ]
+        )
+        ref387_389 = NASA_VIDEO.get_frame_data_by_range(387, 390).to(device)
+        assert_frames_equal(ref387_389, slice387_389)
+
+        # an empty range is valid!
+        empty_frame = decoder[5:5]
+        assert_frames_equal(empty_frame, NASA_VIDEO.empty_chw_tensor.to(device))
+
+        # slices that are out-of-range are also valid - they return an empty tensor
+        also_empty = decoder[10000:]
+        assert_frames_equal(also_empty, NASA_VIDEO.empty_chw_tensor.to(device))
+
+        # should be just a copy
+        all_frames = decoder[:].to(device)
+        assert all_frames.shape == torch.Size(
+            [
+                len(decoder),
+                NASA_VIDEO.num_color_channels,
+                NASA_VIDEO.height,
+                NASA_VIDEO.width,
+            ]
+        )
+        for sliced, ref in zip(all_frames, decoder):
+            if not (device == "cuda" and get_ffmpeg_major_version() == 4):
+                # TODO: remove the "if".
+                # See https://github.com/pytorch/torchcodec/issues/428
+                assert_frames_equal(sliced, ref)
+
+    def test_device_instance(self):
+        # Non-regression test for https://github.com/pytorch/torchcodec/issues/602
+        decoder = VideoDecoder(NASA_VIDEO.path, device=torch.device("cpu"))
+        assert isinstance(decoder.metadata, VideoStreamMetadata)
+
+    @pytest.mark.parametrize(
+        "device_str",
+        [
+            "cpu",
+            pytest.param("cuda", marks=pytest.mark.needs_cuda),
+        ],
+    )
+    def test_device_none_default_device(self, device_str):
+        # VideoDecoder defaults to device=None, which should respect both
+        # torch.device() context manager and torch.set_default_device().
+
+        # Test with context manager
+        with torch.device(device_str):
+            decoder = VideoDecoder(NASA_VIDEO.path)
+            assert decoder[0].device.type == device_str
+
+        # Test with set_default_device
+        original_device = torch.get_default_device()
+        try:
+            torch.set_default_device(device_str)
+            decoder = VideoDecoder(NASA_VIDEO.path)
+            assert decoder[0].device.type == device_str
+        finally:
+            torch.set_default_device(original_device)
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_getitem_fails(self, device, seek_mode):
+        decoder, _ = make_video_decoder(
+            NASA_VIDEO.path, device=device, seek_mode=seek_mode
+        )
+
+        with pytest.raises(IndexError, match="Invalid frame index"):
+            frame = decoder[1000]  # noqa
+
+        with pytest.raises(IndexError, match="Invalid frame index"):
+            frame = decoder[-1000]  # noqa
+
+        with pytest.raises(TypeError, match="Unsupported key type"):
+            frame = decoder["0"]  # noqa
+
+        with pytest.raises(TypeError, match="Unsupported key type"):
+            frame = decoder[2.3]  # noqa
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_iteration(self, device, seek_mode):
+        decoder, device = make_video_decoder(
+            NASA_VIDEO.path, device=device, seek_mode=seek_mode
+        )
+
+        ref_frame0 = NASA_VIDEO.get_frame_data_by_index(0).to(device)
+        ref_frame1 = NASA_VIDEO.get_frame_data_by_index(1).to(device)
+        ref_frame9 = NASA_VIDEO.get_frame_data_by_index(9).to(device)
+        ref_frame35 = NASA_VIDEO.get_frame_data_by_index(35).to(device)
+        ref_frame180 = NASA_VIDEO.get_frame_data_by_index(180).to(device)
+        ref_frame_last = NASA_VIDEO.get_frame_data_by_index(389).to(device)
+
+        # Access an arbitrary frame to make sure that the later iteration
+        # still works as expected. The underlying C++ decoder object is
+        # actually stateful, and accessing a frame will move its internal
+        # cursor.
+        assert_frames_equal(ref_frame35, decoder[35])
+
+        for i, frame in enumerate(decoder):
+            if i == 0:
+                assert_frames_equal(ref_frame0, frame)
+            elif i == 1:
+                assert_frames_equal(ref_frame1, frame)
+            elif i == 9:
+                assert_frames_equal(ref_frame9, frame)
+            elif i == 35:
+                assert_frames_equal(ref_frame35, frame)
+            elif i == 180:
+                assert_frames_equal(ref_frame180, frame)
+            elif i == 389:
+                assert_frames_equal(ref_frame_last, frame)
+
+    @pytest.mark.slow
+    def test_iteration_slow(self):
+        decoder = VideoDecoder(NASA_VIDEO.path)
+        ref_frame_last = NASA_VIDEO.get_frame_data_by_index(389)
+
+        # Force the decoder to seek around a lot while iterating; this will
+        # slow down decoding, but we should still only iterate the exact number
+        # of total frames.
+        iterations = 0
+        for frame in decoder:
+            assert_frames_equal(ref_frame_last, decoder[-1])
+            iterations += 1
+
+        assert iterations == len(decoder) == 390
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_get_frame_at(self, device, seek_mode):
+        decoder, device = make_video_decoder(
+            NASA_VIDEO.path, device=device, seek_mode=seek_mode
+        )
+
+        ref_frame9 = NASA_VIDEO.get_frame_data_by_index(9).to(device)
+        frame9 = decoder.get_frame_at(9)
+
+        assert_frames_equal(ref_frame9, frame9.data)
+        assert isinstance(frame9.pts_seconds, float)
+        expected_frame_info = NASA_VIDEO.get_frame_info(9)
+        assert frame9.pts_seconds == pytest.approx(expected_frame_info.pts_seconds)
+        assert isinstance(frame9.duration_seconds, float)
+        assert frame9.duration_seconds == pytest.approx(
+            expected_frame_info.duration_seconds, rel=1e-3
+        )
+
+        # test negative frame index
+        frame_minus1 = decoder.get_frame_at(-1)
+        ref_frame_minus1 = NASA_VIDEO.get_frame_data_by_index(389).to(device)
+        assert_frames_equal(ref_frame_minus1, frame_minus1.data)
+
+        # test numpy.int64
+        frame9 = decoder.get_frame_at(numpy.int64(9))
+        assert_frames_equal(ref_frame9, frame9.data)
+
+        # test numpy.int32
+        frame9 = decoder.get_frame_at(numpy.int32(9))
+        assert_frames_equal(ref_frame9, frame9.data)
+
+        # test numpy.uint64
+        frame9 = decoder.get_frame_at(numpy.uint64(9))
+        assert_frames_equal(ref_frame9, frame9.data)
+
+        # test numpy.uint32
+        frame9 = decoder.get_frame_at(numpy.uint32(9))
+        assert_frames_equal(ref_frame9, frame9.data)
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    def test_get_frame_at_tuple_unpacking(self, device):
+        decoder, _ = make_video_decoder(NASA_VIDEO.path, device=device)
+
+        frame = decoder.get_frame_at(50)
+        data, pts, duration = decoder.get_frame_at(50)
+
+        assert_frames_equal(frame.data, data)
+        assert frame.pts_seconds == pts
+        assert frame.duration_seconds == duration
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_get_frame_at_fails(self, device, seek_mode):
+        decoder, _ = make_video_decoder(
+            NASA_VIDEO.path, device=device, seek_mode=seek_mode
+        )
+
+        with pytest.raises(
+            IndexError,
+            match="negative indices must have an absolute value less than the number of frames",
+        ):
+            frame = decoder.get_frame_at(-10000)  # noqa
+
+        with pytest.raises(IndexError, match="must be less than"):
+            frame = decoder.get_frame_at(10000)  # noqa
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_get_frames_at(self, device, seek_mode):
+        decoder, device = make_video_decoder(
+            NASA_VIDEO.path, device=device, seek_mode=seek_mode
+        )
+
+        # test positive and negative frame index
+        frames = decoder.get_frames_at([35, 25, -1, -2])
+
+        assert isinstance(frames, FrameBatch)
+
+        assert_frames_equal(
+            frames[0].data, NASA_VIDEO.get_frame_data_by_index(35).to(device)
+        )
+        assert_frames_equal(
+            frames[1].data, NASA_VIDEO.get_frame_data_by_index(25).to(device)
+        )
+        assert_frames_equal(
+            frames[2].data, NASA_VIDEO.get_frame_data_by_index(389).to(device)
+        )
+        assert_frames_equal(
+            frames[3].data, NASA_VIDEO.get_frame_data_by_index(388).to(device)
+        )
+
+        assert frames.pts_seconds.device.type == "cpu"
+        expected_pts_seconds = torch.tensor(
+            [
+                NASA_VIDEO.get_frame_info(35).pts_seconds,
+                NASA_VIDEO.get_frame_info(25).pts_seconds,
+                NASA_VIDEO.get_frame_info(389).pts_seconds,
+                NASA_VIDEO.get_frame_info(388).pts_seconds,
+            ],
+            dtype=torch.float64,
+        )
+        torch.testing.assert_close(
+            frames.pts_seconds, expected_pts_seconds, atol=1e-4, rtol=0
+        )
+
+        assert frames.duration_seconds.device.type == "cpu"
+        expected_duration_seconds = torch.tensor(
+            [
+                NASA_VIDEO.get_frame_info(35).duration_seconds,
+                NASA_VIDEO.get_frame_info(25).duration_seconds,
+                NASA_VIDEO.get_frame_info(389).duration_seconds,
+                NASA_VIDEO.get_frame_info(388).duration_seconds,
+            ],
+            dtype=torch.float64,
+        )
+        torch.testing.assert_close(
+            frames.duration_seconds, expected_duration_seconds, atol=1e-4, rtol=0
+        )
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_get_frames_at_fails(self, device, seek_mode):
+        decoder, _ = make_video_decoder(
+            NASA_VIDEO.path, device=device, seek_mode=seek_mode
+        )
+
+        with pytest.raises(
+            IndexError,
+            match="negative indices must have an absolute value less than the number of frames",
+        ):
+            decoder.get_frames_at([-10000])
+
+        with pytest.raises(IndexError, match="Invalid frame index=390"):
+            decoder.get_frames_at([390])
+
+        with pytest.raises(
+            RuntimeError, match="expected scalar type Long but found Float"
+        ):
+            decoder.get_frames_at([0.3])
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    def test_get_frame_at_av1(self, device):
+        if device == "cuda" and get_ffmpeg_major_version() == 4:
+            return
+
+        if "cuda" in device and in_fbcode():
+            pytest.skip("decoding on CUDA is not supported internally")
+
+        decoder, device = make_video_decoder(AV1_VIDEO.path, device=device)
+        ref_frame10 = AV1_VIDEO.get_frame_data_by_index(10)
+        ref_frame_info10 = AV1_VIDEO.get_frame_info(10)
+        decoded_frame10 = decoder.get_frame_at(10)
+        assert decoded_frame10.duration_seconds == ref_frame_info10.duration_seconds
+        assert decoded_frame10.pts_seconds == ref_frame_info10.pts_seconds
+        assert_frames_equal(decoded_frame10.data, ref_frame10.to(device=device))
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_get_frame_played_at(self, device, seek_mode):
+        decoder, device = make_video_decoder(
+            NASA_VIDEO.path, device=device, seek_mode=seek_mode
+        )
+
+        ref_frame_played_at_6 = NASA_VIDEO.get_frame_data_by_index(180).to(device)
+        assert_frames_equal(
+            ref_frame_played_at_6, decoder.get_frame_played_at(6.006).data
+        )
+        assert_frames_equal(
+            ref_frame_played_at_6, decoder.get_frame_played_at(6.02).data
+        )
+        assert_frames_equal(
+            ref_frame_played_at_6, decoder.get_frame_played_at(6.039366).data
+        )
+        assert isinstance(decoder.get_frame_played_at(6.02).pts_seconds, float)
+        assert isinstance(decoder.get_frame_played_at(6.02).duration_seconds, float)
+
+    def test_get_frame_played_at_h265(self):
+        # Non-regression test for https://github.com/pytorch/torchcodec/issues/179
+        # We don't parametrize with CUDA because the current GPUs on CI do not
+        # support x265:
+        # https://github.com/pytorch/torchcodec/pull/350#issuecomment-2465011730
+        # Note that because our internal fix-up depends on the key frame index, it
+        # only works in exact seeking mode.
+        decoder = VideoDecoder(H265_VIDEO.path, seek_mode="exact")
+        ref_frame6 = H265_VIDEO.get_frame_data_by_index(5)
+        assert_frames_equal(ref_frame6, decoder.get_frame_played_at(0.5).data)
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_get_frame_played_at_fails(self, device, seek_mode):
+        decoder, _ = make_video_decoder(
+            NASA_VIDEO.path, device=device, seek_mode=seek_mode
+        )
+
+        with pytest.raises(IndexError, match="Invalid pts in seconds"):
+            frame = decoder.get_frame_played_at(-1.0)  # noqa
+
+        with pytest.raises(IndexError, match="Invalid pts in seconds"):
+            frame = decoder.get_frame_played_at(100.0)  # noqa
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    @pytest.mark.parametrize("input_type", ("list", "tensor"))
+    def test_get_frames_played_at(self, device, seek_mode, input_type):
+        decoder, device = make_video_decoder(
+            NASA_VIDEO.path, device=device, seek_mode=seek_mode
+        )
+
+        # Note: We know the frame at ~0.84s has index 25, the one at 1.16s has
+        # index 35. We use those indices as reference to test against.
+        if input_type == "list":
+            seconds = [0.84, 1.17, 0.85]
+        else:  # tensor
+            seconds = torch.tensor([0.84, 1.17, 0.85])
+
+        reference_indices = [25, 35, 25]
+        frames = decoder.get_frames_played_at(seconds)
+
+        assert isinstance(frames, FrameBatch)
+
+        for i in range(len(reference_indices)):
+            assert_frames_equal(
+                frames.data[i],
+                NASA_VIDEO.get_frame_data_by_index(reference_indices[i]).to(device),
+                msg=f"index {i}",
+            )
+
+        assert frames.pts_seconds.device.type == "cpu"
+        expected_pts_seconds = torch.tensor(
+            [NASA_VIDEO.get_frame_info(i).pts_seconds for i in reference_indices],
+            dtype=torch.float64,
+        )
+        torch.testing.assert_close(
+            frames.pts_seconds, expected_pts_seconds, atol=1e-4, rtol=0
+        )
+
+        assert frames.duration_seconds.device.type == "cpu"
+        expected_duration_seconds = torch.tensor(
+            [NASA_VIDEO.get_frame_info(i).duration_seconds for i in reference_indices],
+            dtype=torch.float64,
+        )
+        torch.testing.assert_close(
+            frames.duration_seconds, expected_duration_seconds, atol=1e-4, rtol=0
+        )
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_get_frames_played_at_fails(self, device, seek_mode):
+        decoder, _ = make_video_decoder(
+            NASA_VIDEO.path, device=device, seek_mode=seek_mode
+        )
+
+        with pytest.raises(RuntimeError, match="must be greater than or equal to"):
+            decoder.get_frames_played_at([-1])
+
+        with pytest.raises(RuntimeError, match="must be less than"):
+            decoder.get_frames_played_at([14])
+
+        with pytest.raises(
+            ValueError, match="Couldn't convert timestamps input to a tensor"
+        ):
+            decoder.get_frames_played_at(["bad"])
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("stream_index", [0, 3, None])
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_get_frames_in_range(self, stream_index, device, seek_mode):
+        decoder, device = make_video_decoder(
+            NASA_VIDEO.path,
+            stream_index=stream_index,
+            device=device,
+            seek_mode=seek_mode,
+        )
+
+        # test degenerate case where we only actually get 1 frame
+        ref_frames9 = NASA_VIDEO.get_frame_data_by_range(
+            start=9, stop=10, stream_index=stream_index
+        ).to(device)
+        frames9 = decoder.get_frames_in_range(start=9, stop=10)
+
+        assert_frames_equal(ref_frames9, frames9.data)
+
+        assert frames9.pts_seconds.device.type == "cpu"
+        assert frames9.pts_seconds[0].item() == pytest.approx(
+            NASA_VIDEO.get_frame_info(9, stream_index=stream_index).pts_seconds,
+            rel=1e-3,
+        )
+        assert frames9.duration_seconds.device.type == "cpu"
+        assert frames9.duration_seconds[0].item() == pytest.approx(
+            NASA_VIDEO.get_frame_info(9, stream_index=stream_index).duration_seconds,
+            rel=1e-3,
+        )
+
+        # test simple ranges
+        ref_frames0_9 = NASA_VIDEO.get_frame_data_by_range(
+            start=0, stop=10, stream_index=stream_index
+        ).to(device)
+        frames0_9 = decoder.get_frames_in_range(start=0, stop=10)
+        assert frames0_9.data.shape == torch.Size(
+            [
+                10,
+                NASA_VIDEO.get_num_color_channels(stream_index=stream_index),
+                NASA_VIDEO.get_height(stream_index=stream_index),
+                NASA_VIDEO.get_width(stream_index=stream_index),
+            ]
+        )
+        assert_frames_equal(ref_frames0_9, frames0_9.data)
+        torch.testing.assert_close(
+            NASA_VIDEO.get_pts_seconds_by_range(0, 10, stream_index=stream_index),
+            frames0_9.pts_seconds,
+            atol=1e-6,
+            rtol=1e-6,
+        )
+        torch.testing.assert_close(
+            NASA_VIDEO.get_duration_seconds_by_range(0, 10, stream_index=stream_index),
+            frames0_9.duration_seconds,
+            atol=1e-6,
+            rtol=1e-6,
+        )
+
+        # test steps
+        ref_frames0_8_2 = NASA_VIDEO.get_frame_data_by_range(
+            start=0, stop=10, step=2, stream_index=stream_index
+        ).to(device)
+        frames0_8_2 = decoder.get_frames_in_range(start=0, stop=10, step=2)
+        assert frames0_8_2.data.shape == torch.Size(
+            [
+                5,
+                NASA_VIDEO.get_num_color_channels(stream_index=stream_index),
+                NASA_VIDEO.get_height(stream_index=stream_index),
+                NASA_VIDEO.get_width(stream_index=stream_index),
+            ]
+        )
+        assert_frames_equal(ref_frames0_8_2, frames0_8_2.data)
+        torch.testing.assert_close(
+            NASA_VIDEO.get_pts_seconds_by_range(0, 10, 2, stream_index=stream_index),
+            frames0_8_2.pts_seconds,
+            atol=1e-6,
+            rtol=1e-6,
+        )
+        torch.testing.assert_close(
+            NASA_VIDEO.get_duration_seconds_by_range(
+                0, 10, 2, stream_index=stream_index
+            ),
+            frames0_8_2.duration_seconds,
+            atol=1e-6,
+            rtol=1e-6,
+        )
+
+        # test numpy.int64 for indices
+        frames0_8_2 = decoder.get_frames_in_range(
+            start=numpy.int64(0), stop=numpy.int64(10), step=numpy.int64(2)
+        )
+        assert_frames_equal(ref_frames0_8_2, frames0_8_2.data)
+
+        # an empty range is valid!
+        empty_frames = decoder.get_frames_in_range(5, 5)
+        assert_frames_equal(
+            empty_frames.data,
+            NASA_VIDEO.get_empty_chw_tensor(stream_index=stream_index).to(device),
+        )
+        torch.testing.assert_close(
+            empty_frames.pts_seconds, NASA_VIDEO.empty_pts_seconds
+        )
+        torch.testing.assert_close(
+            empty_frames.duration_seconds, NASA_VIDEO.empty_duration_seconds
+        )
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_get_frames_in_range_slice_indices_syntax(self, device, seek_mode):
+        decoder, device = make_video_decoder(
+            NASA_VIDEO.path,
+            stream_index=3,
+            device=device,
+            seek_mode=seek_mode,
+        )
+
+        # high range ends get capped to num_frames
+        frames387_389 = decoder.get_frames_in_range(start=387, stop=1000)
+        assert frames387_389.data.shape == torch.Size(
+            [
+                3,
+                NASA_VIDEO.get_num_color_channels(stream_index=3),
+                NASA_VIDEO.get_height(stream_index=3),
+                NASA_VIDEO.get_width(stream_index=3),
+            ]
+        )
+        ref_frame387_389 = NASA_VIDEO.get_frame_data_by_range(
+            start=387, stop=390, stream_index=3
+        ).to(device)
+        assert_frames_equal(frames387_389.data, ref_frame387_389)
+
+        # negative indices are converted
+        frames387_389 = decoder.get_frames_in_range(start=-3, stop=1000)
+        assert frames387_389.data.shape == torch.Size(
+            [
+                3,
+                NASA_VIDEO.get_num_color_channels(stream_index=3),
+                NASA_VIDEO.get_height(stream_index=3),
+                NASA_VIDEO.get_width(stream_index=3),
+            ]
+        )
+        assert_frames_equal(frames387_389.data, ref_frame387_389)
+
+        # "None" as stop is treated as end of the video
+        frames387_None = decoder.get_frames_in_range(start=-3, stop=None)
+        assert frames387_None.data.shape == torch.Size(
+            [
+                3,
+                NASA_VIDEO.get_num_color_channels(stream_index=3),
+                NASA_VIDEO.get_height(stream_index=3),
+                NASA_VIDEO.get_width(stream_index=3),
+            ]
+        )
+        reference_frame387_389 = NASA_VIDEO.get_frame_data_by_range(
+            start=387, stop=390, stream_index=3
+        ).to(device)
+        assert_frames_equal(frames387_None.data, reference_frame387_389)
+
+    @pytest.mark.parametrize("dimension_order", ["NCHW", "NHWC"])
+    @pytest.mark.parametrize(
+        "frame_getter",
+        (
+            lambda decoder: decoder[0],
+            lambda decoder: decoder.get_frame_at(0).data,
+            lambda decoder: decoder.get_frames_at([0, 1]).data,
+            lambda decoder: decoder.get_frames_in_range(0, 4).data,
+            lambda decoder: decoder.get_frame_played_at(0).data,
+            lambda decoder: decoder.get_frames_played_at([0, 1]).data,
+            lambda decoder: decoder.get_frames_played_in_range(0, 1).data,
+        ),
+    )
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_dimension_order(self, dimension_order, frame_getter, device, seek_mode):
+        decoder, _ = make_video_decoder(
+            NASA_VIDEO.path,
+            dimension_order=dimension_order,
+            device=device,
+            seek_mode=seek_mode,
+        )
+        frame = frame_getter(decoder)
+
+        C, H, W = NASA_VIDEO.num_color_channels, NASA_VIDEO.height, NASA_VIDEO.width
+        assert frame.shape[-3:] == (C, H, W) if dimension_order == "NCHW" else (H, W, C)
+
+        if frame.ndim == 3:
+            frame = frame[None]  # Add fake batch dim to check contiguity
+        expected_memory_format = (
+            torch.channels_last
+            if dimension_order == "NCHW"
+            else torch.contiguous_format
+        )
+        assert frame.is_contiguous(memory_format=expected_memory_format)
+
+    def test_dimension_order_fails(self):
+        with pytest.raises(ValueError, match="Invalid dimension order"):
+            VideoDecoder(NASA_VIDEO.path, dimension_order="NCDHW")
+
+    @pytest.mark.parametrize("stream_index", [0, 3, None])
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_get_frames_by_pts_in_range(self, stream_index, device, seek_mode):
+        decoder, device = make_video_decoder(
+            NASA_VIDEO.path,
+            stream_index=stream_index,
+            device=device,
+            seek_mode=seek_mode,
+        )
+
+        # Note that we are comparing the results of VideoDecoder's method:
+        #   get_frames_played_in_range()
+        # With the testing framework's method:
+        #   get_frame_data_by_range()
+        # That is, we are testing the correctness of a pts-based range against an index-
+        # based range. We are doing this because we are primarily testing the range logic
+        # in the pts-based method. We ensure it is correct by making sure it returns the
+        # frames at the indices we know the pts-values map to.
+
+        # This value is rougly half of the duration of a frame in seconds in the test
+        # stream. We use it to obtain values that fall rougly halfway between the pts
+        # values for two back-to-back frames.
+        HALF_DURATION = (1 / decoder.metadata.average_fps) / 2
+
+        # The intention here is that the stop and start are exactly specified. In practice, the pts
+        # value for frame 5 that we have access to on the Python side is slightly less than the pts
+        # value on the C++ side. This test still produces the correct result because a slightly
+        # less value still falls into the correct window.
+        frames0_4 = decoder.get_frames_played_in_range(
+            decoder.get_frame_at(0).pts_seconds, decoder.get_frame_at(5).pts_seconds
+        )
+        assert_frames_equal(
+            frames0_4.data,
+            NASA_VIDEO.get_frame_data_by_range(0, 5, stream_index=stream_index).to(
+                device
+            ),
+        )
+
+        # Range where the stop seconds is about halfway between pts values for two frames.
+        also_frames0_4 = decoder.get_frames_played_in_range(
+            decoder.get_frame_at(0).pts_seconds,
+            decoder.get_frame_at(4).pts_seconds + HALF_DURATION,
+        )
+        assert_frames_equal(also_frames0_4.data, frames0_4.data)
+
+        # Again, the intention here is to provide the exact values we care about. In practice, our
+        # pts values are slightly smaller, so we nudge the start upwards.
+        frames5_9 = decoder.get_frames_played_in_range(
+            decoder.get_frame_at(5).pts_seconds,
+            decoder.get_frame_at(10).pts_seconds,
+        )
+        assert_frames_equal(
+            frames5_9.data,
+            NASA_VIDEO.get_frame_data_by_range(5, 10, stream_index=stream_index).to(
+                device
+            ),
+        )
+
+        # Range where we provide start_seconds and stop_seconds that are different, but
+        # also should land in the same window of time between two frame's pts values. As
+        # a result, we should only get back one frame.
+        frame6 = decoder.get_frames_played_in_range(
+            decoder.get_frame_at(6).pts_seconds,
+            decoder.get_frame_at(6).pts_seconds + HALF_DURATION,
+        )
+        assert_frames_equal(
+            frame6.data,
+            NASA_VIDEO.get_frame_data_by_range(6, 7, stream_index=stream_index).to(
+                device
+            ),
+        )
+
+        # Very small range that falls in the same frame.
+        frame35 = decoder.get_frames_played_in_range(
+            decoder.get_frame_at(35).pts_seconds,
+            decoder.get_frame_at(35).pts_seconds + 1e-10,
+        )
+        assert_frames_equal(
+            frame35.data,
+            NASA_VIDEO.get_frame_data_by_range(35, 36, stream_index=stream_index).to(
+                device
+            ),
+        )
+
+        # Single frame where the start seconds is before frame i's pts, and the stop is
+        # after frame i's pts, but before frame i+1's pts. In that scenario, we expect
+        # to see frames i-1 and i.
+        frames7_8 = decoder.get_frames_played_in_range(
+            NASA_VIDEO.get_frame_info(8, stream_index=stream_index).pts_seconds
+            - HALF_DURATION,
+            NASA_VIDEO.get_frame_info(8, stream_index=stream_index).pts_seconds
+            + HALF_DURATION,
+        )
+        assert_frames_equal(
+            frames7_8.data,
+            NASA_VIDEO.get_frame_data_by_range(7, 9, stream_index=stream_index).to(
+                device
+            ),
+        )
+
+        # Start and stop seconds are the same value, which should not return a frame.
+        empty_frame = decoder.get_frames_played_in_range(
+            NASA_VIDEO.get_frame_info(4, stream_index=stream_index).pts_seconds,
+            NASA_VIDEO.get_frame_info(4, stream_index=stream_index).pts_seconds,
+        )
+        assert_frames_equal(
+            empty_frame.data,
+            NASA_VIDEO.get_empty_chw_tensor(stream_index=stream_index).to(device),
+        )
+        torch.testing.assert_close(
+            empty_frame.pts_seconds, NASA_VIDEO.empty_pts_seconds, atol=0, rtol=0
+        )
+        torch.testing.assert_close(
+            empty_frame.duration_seconds,
+            NASA_VIDEO.empty_duration_seconds,
+            atol=0,
+            rtol=0,
+        )
+
+        # Start and stop seconds land within the first frame.
+        frame0 = decoder.get_frames_played_in_range(
+            NASA_VIDEO.get_frame_info(0, stream_index=stream_index).pts_seconds,
+            NASA_VIDEO.get_frame_info(0, stream_index=stream_index).pts_seconds
+            + HALF_DURATION,
+        )
+        assert_frames_equal(
+            frame0.data,
+            NASA_VIDEO.get_frame_data_by_range(0, 1, stream_index=stream_index).to(
+                device
+            ),
+        )
+
+        # We should be able to get all frames by giving the beginning and ending time
+        # for the stream.
+        all_frames = decoder.get_frames_played_in_range(
+            decoder.metadata.begin_stream_seconds, decoder.metadata.end_stream_seconds
+        )
+        assert_frames_equal(all_frames.data, decoder[:])
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_get_frames_by_pts_in_range_fails(self, device, seek_mode):
+        decoder, _ = make_video_decoder(
+            NASA_VIDEO.path, device=device, seek_mode=seek_mode
+        )
+
+        with pytest.raises(ValueError, match="Invalid start seconds"):
+            frame = decoder.get_frames_played_in_range(100.0, 1.0)  # noqa
+
+        with pytest.raises(ValueError, match="Invalid start seconds"):
+            frame = decoder.get_frames_played_in_range(20, 23)  # noqa
+
+        with pytest.raises(ValueError, match="Invalid stop seconds"):
+            frame = decoder.get_frames_played_in_range(0, 23)  # noqa
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_get_frames_played_in_range_with_fps(self, device, seek_mode):
+        decoder, _ = make_video_decoder(
+            NASA_VIDEO.path, device=device, seek_mode=seek_mode
+        )
+
+        source_fps = decoder.metadata.average_fps
+        duration_seconds = 1.0
+        start_seconds = decoder.get_frame_at(0).pts_seconds
+        frame1_pts = decoder.get_frame_at(1).pts_seconds
+        stop_seconds = start_seconds + duration_seconds
+
+        # Test downsampling: request lower fps than source
+        fps_low = 5
+        frames_low_fps = decoder.get_frames_played_in_range(
+            start_seconds, stop_seconds, fps=fps_low
+        )
+        expected_frames_low = round(duration_seconds * fps_low)
+        assert len(frames_low_fps) == expected_frames_low
+        # First output frame should be frame 0
+        frame0_data = decoder.get_frame_at(0).data
+        torch.testing.assert_close(frames_low_fps.data[0], frame0_data, atol=0, rtol=0)
+        # Second output frame should NOT be frame 1 (we're downsampling)
+        frame1_data = decoder.get_frame_at(1).data
+        assert not torch.equal(frames_low_fps.data[1], frame1_data)
+
+        # Test upsampling: request higher fps than source (frames should be duplicated)
+        # Request 3x the source fps for a single frame's duration
+        fps_high = int(source_fps * 3)
+        frames_high_fps = decoder.get_frames_played_in_range(
+            start_seconds, frame1_pts, fps=fps_high
+        )
+        # All frames should be duplicates of frame 0 since we're within frame 0's display time
+        frame_duration = frame1_pts - start_seconds
+        expected_frames_high = round(frame_duration * fps_high)
+        assert len(frames_high_fps) == expected_frames_high
+
+        # All duplicated frames should have the same content as frame 0
+        frame0_data = decoder.get_frame_at(0).data
+        if not (device == "cuda" and get_ffmpeg_major_version() == 4):
+            for i in range(len(frames_high_fps)):
+                torch.testing.assert_close(
+                    frames_high_fps.data[i], frame0_data, atol=0, rtol=0
+                )
+
+        # Test that fps=None returns the original behavior (same as not passing fps)
+        frames_no_fps = decoder.get_frames_played_in_range(start_seconds, stop_seconds)
+        frames_none_fps = decoder.get_frames_played_in_range(
+            start_seconds, stop_seconds, fps=None
+        )
+        assert len(frames_no_fps) == len(frames_none_fps)
+        if not (device == "cuda" and get_ffmpeg_major_version() == 4):
+            torch.testing.assert_close(
+                frames_no_fps.data, frames_none_fps.data, atol=0, rtol=0
+            )
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_get_frames_played_in_range_with_fps_fails(self, device, seek_mode):
+        decoder, _ = make_video_decoder(
+            NASA_VIDEO.path, device=device, seek_mode=seek_mode
+        )
+
+        start_seconds = decoder.get_frame_at(0).pts_seconds
+        stop_seconds = start_seconds + 1.0
+
+        with pytest.raises(RuntimeError, match="fps must be positive"):
+            decoder.get_frames_played_in_range(start_seconds, stop_seconds, fps=0)
+
+        with pytest.raises(RuntimeError, match="fps must be positive"):
+            decoder.get_frames_played_in_range(start_seconds, stop_seconds, fps=-10)
+
+    @pytest.mark.parametrize("fps", [5.0, 15.0, 24.0, 29.97, 30.1, 60.0])
+    @pytest.mark.parametrize("full_video", [False, True])
+    def test_get_frames_played_in_range_fps_matches_torchvision(self, fps, full_video):
+        """Test that TorchCodec's fps output matches torchvision's resampling logic."""
+        decoder = VideoDecoder(NASA_VIDEO.path)
+
+        if full_video:
+            start_seconds = decoder.metadata.begin_stream_seconds
+            stop_seconds = decoder.metadata.end_stream_seconds
+        else:
+            start_seconds = 0.0
+            stop_seconds = start_seconds + 1.0
+
+        # Get resampled frames using our fps feature
+        tc_frames_batch = decoder.get_frames_played_in_range(
+            start_seconds=start_seconds,
+            stop_seconds=stop_seconds,
+            fps=fps,
+        )
+
+        # Get all source frames in the range
+        all_source_frames = decoder.get_frames_played_in_range(
+            start_seconds=start_seconds,
+            stop_seconds=stop_seconds,
+        )
+
+        # Compute expected indices using torchvision's resampling logic:
+        # https://github.com/pytorch/vision/blob/1e53952f57462e4c28103835cf1f9e504dbea84b/torchvision/datasets/video_utils.py#L278
+        # For each output frame i, select source frame at index floor(i * step)
+        # where step = original_fps / target_fps
+        original_fps = decoder.metadata.average_fps
+        step = original_fps / fps
+        expected_indices = (
+            (torch.arange(len(tc_frames_batch), dtype=torch.float32) * step)
+            .floor()
+            .to(torch.int64)
+        )
+        expected_frames = all_source_frames.data[expected_indices]
+
+        torch.testing.assert_close(
+            tc_frames_batch.data,
+            expected_frames,
+            rtol=0,
+            atol=0,
+        )
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_get_all_frames(self, device, seek_mode):
+        """Test that get_all_frames returns all frames and is equivalent to get_frames_played_in_range."""
+        decoder, _ = make_video_decoder(
+            NASA_VIDEO.path, device=device, seek_mode=seek_mode
+        )
+
+        all_frames = decoder.get_all_frames()
+
+        assert len(all_frames) == len(decoder)
+
+        frames_in_range = decoder.get_frames_played_in_range(
+            start_seconds=decoder.metadata.begin_stream_seconds,
+            stop_seconds=decoder.metadata.end_stream_seconds,
+        )
+        assert len(all_frames) == len(frames_in_range)
+        # Use strict bitwise equality, except for FFmpeg 4 + CUDA FFmpeg
+        # interface which has known issues (see #428)
+        if not (device == "cuda" and get_ffmpeg_major_version() == 4):
+            torch.testing.assert_close(
+                all_frames.data, frames_in_range.data, atol=0, rtol=0
+            )
+
+        fps = 10.0
+        all_frames_with_fps = decoder.get_all_frames(fps=fps)
+        frames_in_range_with_fps = decoder.get_frames_played_in_range(
+            start_seconds=decoder.metadata.begin_stream_seconds,
+            stop_seconds=decoder.metadata.end_stream_seconds,
+            fps=fps,
+        )
+        assert len(all_frames_with_fps) == len(frames_in_range_with_fps)
+        # Use strict bitwise equality, except for FFmpeg 4 + CUDA FFmpeg
+        # interface which has known issues (see #428)
+        if not (device == "cuda" and get_ffmpeg_major_version() == 4):
+            torch.testing.assert_close(
+                all_frames_with_fps.data, frames_in_range_with_fps.data, atol=0, rtol=0
+            )
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    def test_get_key_frame_indices(self, device):
+        decoder, _ = make_video_decoder(
+            NASA_VIDEO.path, device=device, seek_mode="exact"
+        )
+        key_frame_indices = decoder._get_key_frame_indices()
+
+        # The key frame indices were generated from the following command:
+        #   $ ffprobe -v error -hide_banner -select_streams v:1 -show_frames -of csv test/resources/nasa_13013.mp4 | grep -n ",I," | cut -d ':' -f 1 > key_frames.txt
+        # What it's doing:
+        #   1. Calling ffprobe on the second video stream, which is absolute stream index 3.
+        #   2. Showing all frames for that stream.
+        #   3. Using grep to find the "I" frames, which are the key frames. We also get the line
+        #      number, which is also the count of the rames.
+        #   4. Using cut to extract just the count for the frame.
+        # Finally, because the above produces a count, which is index + 1, we subtract
+        # one from all values manually to arrive at the values below.
+        # TODO: decide if/how we want to incorporate key frame indices into the utils
+        # framework.
+        nasa_reference_key_frame_indices = torch.tensor([0, 240])
+
+        torch.testing.assert_close(
+            key_frame_indices, nasa_reference_key_frame_indices, atol=0, rtol=0
+        )
+
+        decoder, _ = make_video_decoder(
+            AV1_VIDEO.path, device=device, seek_mode="exact"
+        )
+        key_frame_indices = decoder._get_key_frame_indices()
+
+        # $ ffprobe -v error -hide_banner -select_streams v:0 -show_frames -of csv test/resources/av1_video.mkv | grep -n ",I," | cut -d ':' -f 1 > key_frames.txt
+        av1_reference_key_frame_indices = torch.tensor([0])
+
+        torch.testing.assert_close(
+            key_frame_indices, av1_reference_key_frame_indices, atol=0, rtol=0
+        )
+
+        decoder, _ = make_video_decoder(
+            H265_VIDEO.path, device=device, seek_mode="exact"
+        )
+        key_frame_indices = decoder._get_key_frame_indices()
+
+        # ffprobe -v error -hide_banner -select_streams v:0 -show_frames -of csv test/resources/h265_video.mp4 | grep -n ",I," | cut -d ':' -f 1 > key_frames.txt
+        h265_reference_key_frame_indices = torch.tensor([0, 2, 4, 6, 8])
+
+        torch.testing.assert_close(
+            key_frame_indices, h265_reference_key_frame_indices, atol=0, rtol=0
+        )
+
+    # TODO investigate why this is failing from the nightlies of Dec 09 2025.
+    @pytest.mark.skip(reason="TODO investigate")
+    # TODO investigate why this fails internally.
+    @pytest.mark.skipif(in_fbcode(), reason="Compile test fails internally.")
+    @pytest.mark.skipif(
+        get_python_version() >= (3, 14),
+        reason="torch.compile is not supported on Python 3.14+",
+    )
+    @pytest.mark.parametrize("device", all_supported_devices())
+    def test_compile(self, device):
+        decoder, device = make_video_decoder(NASA_VIDEO.path, device=device)
+
+        @contextlib.contextmanager
+        def restore_capture_scalar_outputs():
+            try:
+                original = torch._dynamo.config.capture_scalar_outputs
+                yield
+            finally:
+                torch._dynamo.config.capture_scalar_outputs = original
+
+        # TODO: We get a graph break because we call Tensor.item() to turn the
+        # tensors in FrameBatch into scalars. When we work on compilation and exportability,
+        # we should investigate.
+        with restore_capture_scalar_outputs():
+            torch._dynamo.config.capture_scalar_outputs = True
+
+            @torch.compile(fullgraph=True, backend="eager")
+            def get_some_frames(decoder):
+                frames = []
+                frames.append(decoder.get_frame_at(1))
+                frames.append(decoder.get_frame_at(3))
+                frames.append(decoder.get_frame_at(5))
+                return frames
+
+            frames = get_some_frames(decoder)
+
+            ref_frame1 = NASA_VIDEO.get_frame_data_by_index(1).to(device)
+            ref_frame3 = NASA_VIDEO.get_frame_data_by_index(3).to(device)
+            ref_frame5 = NASA_VIDEO.get_frame_data_by_index(5).to(device)
+
+            assert_frames_equal(ref_frame1, frames[0].data)
+            assert_frames_equal(ref_frame3, frames[1].data)
+            assert_frames_equal(ref_frame5, frames[2].data)
+
+    # The test video we have is from
+    # https://huggingface.co/datasets/raushan-testing-hf/videos-test/blob/main/sample_video_2.avi
+    # We can't check it into the repo due to potential licensing issues, so
+    # we have to unconditionally skip this test.
+    # TODO: encode a video with no pts values to unskip this test. Couldn't
+    # find a way to do that with FFmpeg's CLI, but this should be doable
+    # once we have our own video encoder.
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    @pytest.mark.skip(reason="TODO: Need video with no pts values.")
+    def test_pts_to_dts_fallback(self, seek_mode):
+        # Non-regression test for
+        # https://github.com/pytorch/torchcodec/issues/677 and
+        # https://github.com/pytorch/torchcodec/issues/676.
+        # More accurately, this is a non-regression test for videos which do
+        # *not* specify pts values (all pts values are N/A and set to
+        # INT64_MIN), but specify *dts* value - which we fallback to.
+        path = "/home/nicolashug/Downloads/sample_video_2.avi"
+        decoder = VideoDecoder(path, seek_mode=seek_mode)
+        metadata = decoder.metadata
+
+        assert metadata.average_fps == pytest.approx(29.916667)
+        assert metadata.duration_seconds_from_header == 9.02507
+        assert metadata.duration_seconds == 9.02507
+        assert metadata.begin_stream_seconds_from_content == (
+            None if seek_mode == "approximate" else 0
+        )
+        assert metadata.end_stream_seconds_from_content == (
+            None if seek_mode == "approximate" else 9.02507
+        )
+
+        assert decoder[0].shape == (3, 240, 320)
+        decoder[10].shape == (3, 240, 320)
+        decoder.get_frame_at(2).data.shape == (3, 240, 320)
+        decoder.get_frames_at([2, 10]).data.shape == (2, 3, 240, 320)
+        decoder.get_frame_played_at(9).data.shape == (3, 240, 320)
+        decoder.get_frames_played_at([2, 4]).data.shape == (2, 3, 240, 320)
+        with pytest.raises(AssertionError, match="not equal"):
+            torch.testing.assert_close(decoder[0], decoder[10])
+
+    @needs_cuda
+    @pytest.mark.parametrize("asset", (BT709_FULL_RANGE, NASA_VIDEO))
+    def test_full_and_studio_range_bt709_video(self, asset):
+        # Test ensuring result consistency between CPU and GPU decoder on BT709
+        # videos, one with full color range, one with studio range.
+        # This is a non-regression test for times when we used to not support
+        # full range on GPU.
+        #
+        # NASA_VIDEO is a BT709 studio range video, as can be confirmed with
+        # ffprobe -v quiet -select_streams v:0 -show_entries
+        # stream=color_space,color_transfer,color_primaries,color_range -of
+        # default=noprint_wrappers=1 test/resources/nasa_13013.mp4
+        decoder_gpu = VideoDecoder(asset.path, device="cuda")
+        decoder_cpu = VideoDecoder(asset.path, device="cpu")
+
+        for frame_index in (0, 10, 20, 5):
+            gpu_frame = decoder_gpu.get_frame_at(frame_index).data.cpu()
+            cpu_frame = decoder_cpu.get_frame_at(frame_index).data
+
+            if cuda_version_used_for_building_torch() >= (13, 0):
+                torch.testing.assert_close(gpu_frame, cpu_frame, rtol=0, atol=3)
+            elif cuda_version_used_for_building_torch() >= (12, 9):
+                torch.testing.assert_close(gpu_frame, cpu_frame, rtol=0, atol=2)
+            elif cuda_version_used_for_building_torch() == (12, 8):
+                assert psnr(gpu_frame, cpu_frame) > 20
+
+    @needs_cuda
+    def test_10bit_gpu_fallsback_to_cpu(self):
+        # Test for 10-bit videos that aren't supported by NVDEC: we decode and
+        # do the color conversion on the CPU.
+        # Here we just assert that the GPU results are the same as the CPU
+        # results.
+        # TODO see other TODO below in test_10bit_videos_cpu: we should validate
+        # the frames against a reference.
+
+        # We know from previous tests that the H264_10BITS video isn't supported
+        # by NVDEC, so NVDEC decodes it on the CPU.
+        asset = H264_10BITS
+
+        decoder_gpu = VideoDecoder(asset.path, device="cuda")
+        decoder_cpu = VideoDecoder(asset.path)
+
+        frame_indices = [0, 10, 20, 5]
+        for frame_index in frame_indices:
+            frame_gpu = decoder_gpu.get_frame_at(frame_index).data
+            assert frame_gpu.device.type == "cuda"
+            frame_cpu = decoder_cpu.get_frame_at(frame_index).data
+            assert_frames_equal(frame_gpu.cpu(), frame_cpu)
+
+        # We also check a batch API just to be on the safe side, making sure the
+        # pre-allocated tensor is passed down correctly to the CPU
+        # implementation.
+        frames_gpu = decoder_gpu.get_frames_at(frame_indices).data
+        assert frames_gpu.device.type == "cuda"
+        frames_cpu = decoder_cpu.get_frames_at(frame_indices).data
+        assert_frames_equal(frames_gpu.cpu(), frames_cpu)
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("asset", (H264_10BITS, H265_10BITS))
+    def test_10bit_videos(self, device, asset):
+        # This just validates that we can decode 10-bit videos.
+        # TODO validate against the ref that the decoded frames are correct
+
+        decoder, _ = make_video_decoder(asset.path, device=device)
+        decoder.get_frame_at(10)
+
+    def setup_frame_mappings(tmp_path, file, stream_index):
+        json_path = tmp_path / "custom_frame_mappings.json"
+        custom_frame_mappings = NASA_VIDEO.generate_custom_frame_mappings(stream_index)
+        if file:
+            # Write the custom frame mappings to a JSON file
+            with open(json_path, "w") as f:
+                f.write(custom_frame_mappings)
+            return json_path
+        else:
+            # Return the custom frame mappings as a JSON string
+            return custom_frame_mappings
+
+    @needs_ffmpeg_cli
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize("stream_index", [0, 3])
+    @pytest.mark.parametrize(
+        "method",
+        (
+            partial(setup_frame_mappings, file=True),
+            partial(setup_frame_mappings, file=False),
+        ),
+    )
+    def test_custom_frame_mappings_json_and_bytes(
+        self, tmp_path, device, stream_index, method
+    ):
+        custom_frame_mappings = method(tmp_path=tmp_path, stream_index=stream_index)
+        # Optionally open the custom frame mappings file if it is a file path
+        # or use a null context if it is a string.
+        with (
+            open(custom_frame_mappings)
+            if hasattr(custom_frame_mappings, "read")
+            else contextlib.nullcontext()
+        ) as custom_frame_mappings:
+            decoder, device = make_video_decoder(
+                NASA_VIDEO.path,
+                stream_index=stream_index,
+                device=device,
+                custom_frame_mappings=custom_frame_mappings,
+            )
+        frame_0 = decoder.get_frame_at(0)
+        frame_5 = decoder.get_frame_at(5)
+        assert_frames_equal(
+            frame_0.data,
+            NASA_VIDEO.get_frame_data_by_index(0, stream_index=stream_index).to(device),
+        )
+        assert_frames_equal(
+            frame_5.data,
+            NASA_VIDEO.get_frame_data_by_index(5, stream_index=stream_index).to(device),
+        )
+        frames0_5 = decoder.get_frames_played_in_range(
+            frame_0.pts_seconds, frame_5.pts_seconds
+        )
+        assert_frames_equal(
+            frames0_5.data,
+            NASA_VIDEO.get_frame_data_by_range(0, 5, stream_index=stream_index).to(
+                device
+            ),
+        )
+
+    @needs_ffmpeg_cli
+    @pytest.mark.parametrize("device", all_supported_devices())
+    @pytest.mark.parametrize(
+        "custom_frame_mappings,expected_match",
+        [
+            pytest.param(
+                None,
+                "seek_mode",
+                id="valid_content_approximate",
+            ),
+            ("{}", "The input is empty or missing the required 'frames' key."),
+            (
+                '{"valid": "json"}',
+                "The input is empty or missing the required 'frames' key.",
+            ),
+            (
+                '{"frames": [{"missing": "keys"}]}',
+                "keys are required in the frame metadata.",
+            ),
+        ],
+    )
+    def test_custom_frame_mappings_init_fails(
+        self, device, custom_frame_mappings, expected_match
+    ):
+        if custom_frame_mappings is None:
+            custom_frame_mappings = NASA_VIDEO.generate_custom_frame_mappings(0)
+        with pytest.raises(ValueError, match=expected_match):
+            VideoDecoder(
+                NASA_VIDEO.path,
+                stream_index=0,
+                device=device,
+                custom_frame_mappings=custom_frame_mappings,
+                seek_mode=("approximate" if expected_match == "seek_mode" else "exact"),
+            )
+
+    @pytest.mark.parametrize("device", all_supported_devices())
+    def test_custom_frame_mappings_init_fails_invalid_json(self, tmp_path, device):
+        invalid_json_path = tmp_path / "invalid_json"
+        with open(invalid_json_path, "w+") as f:
+            f.write("invalid input")
+
+        # Test both file object and string
+        with open(invalid_json_path) as file_obj:
+            for custom_frame_mappings in [
+                file_obj,
+                file_obj.read(),
+            ]:
+                with pytest.raises(ValueError, match="Invalid custom frame mappings"):
+                    VideoDecoder(
+                        NASA_VIDEO.path,
+                        stream_index=0,
+                        device=device,
+                        custom_frame_mappings=custom_frame_mappings,
+                    )
+
+    def test_get_frames_at_tensor_indices(self):
+        # Non-regression test for tensor support in get_frames_at() and
+        # get_frames_played_at()
+        decoder = VideoDecoder(NASA_VIDEO.path)
+
+        decoder.get_frames_at(torch.tensor([0, 10], dtype=torch.int))
+        decoder.get_frames_at(torch.tensor([0, 10], dtype=torch.float))
+
+        decoder.get_frames_played_at(torch.tensor([0, 1], dtype=torch.int))
+        decoder.get_frames_played_at(torch.tensor([0, 1], dtype=torch.float))
+
+    # TODONVDEC P1:
+    # - unskip equality assertion checks on FFMpeg4. The comparison
+    #   checks are failing on very few pixels, e.g.:
+    #
+    #   E   Mismatched elements: 648586 / 82944000 (0.8%)
+    #   E   Greatest absolute difference: 164 at index (20, 2, 27, 96)
+    #   E   Greatest relative difference: inf at index (5, 1, 112, 186)
+    #
+    #   So we're skipping them to unblock for now, but we should call
+    #   assert_tensor_close_on_at_least or something like that.
+    # - unskip equality assertion checks for MPEG4 asset. The frames are decoded
+    #   fine, it's the color conversion that's different. The frame from the
+    #   BETA interface is assumed to be 701 while the one from the default
+    #   interface is 601.
+
+    @needs_cuda
+    @pytest.mark.parametrize(
+        "asset",
+        (
+            NASA_VIDEO,
+            TEST_SRC_2_720P,
+            BT709_FULL_RANGE,
+            TEST_SRC_2_720P_H265,
+            pytest.param(
+                AV1_VIDEO,
+                marks=pytest.mark.skipif(
+                    in_fbcode(), reason="AV1 CUDA not supported internally"
+                ),
+            ),
+            TEST_SRC_2_720P_VP9,
+            TEST_SRC_2_720P_VP8,
+            TEST_SRC_2_720P_MPEG4,
+        ),
+    )
+    @pytest.mark.parametrize("contiguous_indices", (True, False))
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_beta_cuda_interface_get_frame_at(
+        self, asset, contiguous_indices, seek_mode
+    ):
+        ref_decoder = VideoDecoder(asset.path, device="cuda", seek_mode=seek_mode)
+        with set_cuda_backend("beta"):
+            beta_decoder = VideoDecoder(asset.path, device="cuda", seek_mode=seek_mode)
+
+        assert ref_decoder.metadata == beta_decoder.metadata
+
+        if contiguous_indices:
+            indices = range(len(ref_decoder))
+        else:
+            indices = range(0, len(ref_decoder), 10)
+
+        for frame_index in indices:
+            ref_frame = ref_decoder.get_frame_at(frame_index)
+            beta_frame = beta_decoder.get_frame_at(frame_index)
+            # TODONVDEC P1 see above
+            if get_ffmpeg_major_version() > 4 and asset is not TEST_SRC_2_720P_MPEG4:
+                torch.testing.assert_close(
+                    beta_frame.data, ref_frame.data, rtol=0, atol=0
+                )
+
+            assert beta_frame.pts_seconds == ref_frame.pts_seconds
+            assert beta_frame.duration_seconds == ref_frame.duration_seconds
+
+    @needs_cuda
+    @pytest.mark.parametrize(
+        "asset",
+        (
+            NASA_VIDEO,
+            TEST_SRC_2_720P,
+            BT709_FULL_RANGE,
+            TEST_SRC_2_720P_H265,
+            pytest.param(
+                AV1_VIDEO,
+                marks=pytest.mark.skipif(
+                    in_fbcode(), reason="AV1 CUDA not supported internally"
+                ),
+            ),
+            TEST_SRC_2_720P_VP9,
+            TEST_SRC_2_720P_VP8,
+            TEST_SRC_2_720P_MPEG4,
+        ),
+    )
+    @pytest.mark.parametrize("contiguous_indices", (True, False))
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_beta_cuda_interface_get_frames_at(
+        self, asset, contiguous_indices, seek_mode
+    ):
+        ref_decoder = VideoDecoder(asset.path, device="cuda", seek_mode=seek_mode)
+        with set_cuda_backend("beta"):
+            beta_decoder = VideoDecoder(asset.path, device="cuda", seek_mode=seek_mode)
+
+        assert ref_decoder.metadata == beta_decoder.metadata
+
+        if contiguous_indices:
+            indices = range(len(ref_decoder))
+        else:
+            indices = range(0, len(ref_decoder), 10)
+        indices = list(indices)
+
+        ref_frames = ref_decoder.get_frames_at(indices)
+        beta_frames = beta_decoder.get_frames_at(indices)
+        # TODONVDEC P1 see above
+        if get_ffmpeg_major_version() > 4 and asset is not TEST_SRC_2_720P_MPEG4:
+            torch.testing.assert_close(
+                beta_frames.data, ref_frames.data, rtol=0, atol=0
+            )
+        torch.testing.assert_close(beta_frames.pts_seconds, ref_frames.pts_seconds)
+        torch.testing.assert_close(
+            beta_frames.duration_seconds, ref_frames.duration_seconds
+        )
+
+    @needs_cuda
+    @pytest.mark.parametrize(
+        "asset",
+        (
+            NASA_VIDEO,
+            TEST_SRC_2_720P,
+            BT709_FULL_RANGE,
+            TEST_SRC_2_720P_H265,
+            pytest.param(
+                AV1_VIDEO,
+                marks=pytest.mark.skipif(
+                    in_fbcode(), reason="AV1 CUDA not supported internally"
+                ),
+            ),
+            TEST_SRC_2_720P_VP9,
+            TEST_SRC_2_720P_VP8,
+            TEST_SRC_2_720P_MPEG4,
+        ),
+    )
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_beta_cuda_interface_get_frame_played_at(self, asset, seek_mode):
+        ref_decoder = VideoDecoder(asset.path, device="cuda", seek_mode=seek_mode)
+        with set_cuda_backend("beta"):
+            beta_decoder = VideoDecoder(asset.path, device="cuda", seek_mode=seek_mode)
+
+        assert ref_decoder.metadata == beta_decoder.metadata
+
+        timestamps = torch.linspace(
+            0, ref_decoder.metadata.duration_seconds - 1e-4, steps=10
+        )
+        for pts in timestamps:
+            ref_frame = ref_decoder.get_frame_played_at(pts)
+            beta_frame = beta_decoder.get_frame_played_at(pts)
+            # TODONVDEC P1 see above
+            if get_ffmpeg_major_version() > 4 and asset is not TEST_SRC_2_720P_MPEG4:
+                torch.testing.assert_close(
+                    beta_frame.data, ref_frame.data, rtol=0, atol=0
+                )
+
+            assert beta_frame.pts_seconds == ref_frame.pts_seconds
+            assert beta_frame.duration_seconds == ref_frame.duration_seconds
+
+    @needs_cuda
+    @pytest.mark.parametrize(
+        "asset",
+        (
+            NASA_VIDEO,
+            TEST_SRC_2_720P,
+            BT709_FULL_RANGE,
+            TEST_SRC_2_720P_H265,
+            pytest.param(
+                AV1_VIDEO,
+                marks=pytest.mark.skipif(
+                    in_fbcode(), reason="AV1 CUDA not supported internally"
+                ),
+            ),
+            TEST_SRC_2_720P_VP9,
+            TEST_SRC_2_720P_VP8,
+            TEST_SRC_2_720P_MPEG4,
+        ),
+    )
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_beta_cuda_interface_get_frames_played_at(self, asset, seek_mode):
+        ref_decoder = VideoDecoder(asset.path, device="cuda", seek_mode=seek_mode)
+        with set_cuda_backend("beta"):
+            beta_decoder = VideoDecoder(asset.path, device="cuda", seek_mode=seek_mode)
+
+        assert ref_decoder.metadata == beta_decoder.metadata
+
+        timestamps = torch.linspace(
+            0, ref_decoder.metadata.duration_seconds - 1e-4, steps=10
+        ).tolist()
+
+        ref_frames = ref_decoder.get_frames_played_at(timestamps)
+        beta_frames = beta_decoder.get_frames_played_at(timestamps)
+        # TODONVDEC P1 see above
+        if get_ffmpeg_major_version() > 4 and asset is not TEST_SRC_2_720P_MPEG4:
+            torch.testing.assert_close(
+                beta_frames.data, ref_frames.data, rtol=0, atol=0
+            )
+        torch.testing.assert_close(beta_frames.pts_seconds, ref_frames.pts_seconds)
+        torch.testing.assert_close(
+            beta_frames.duration_seconds, ref_frames.duration_seconds
+        )
+
+    @needs_cuda
+    @pytest.mark.parametrize(
+        "asset",
+        (
+            NASA_VIDEO,
+            TEST_SRC_2_720P,
+            BT709_FULL_RANGE,
+            TEST_SRC_2_720P_H265,
+            pytest.param(
+                AV1_VIDEO,
+                marks=pytest.mark.skipif(
+                    in_fbcode(), reason="AV1 CUDA not supported internally"
+                ),
+            ),
+            TEST_SRC_2_720P_VP9,
+            TEST_SRC_2_720P_VP8,
+            TEST_SRC_2_720P_MPEG4,
+        ),
+    )
+    @pytest.mark.parametrize("seek_mode", ("exact", "approximate"))
+    def test_beta_cuda_interface_backwards(self, asset, seek_mode):
+        ref_decoder = VideoDecoder(asset.path, device="cuda", seek_mode=seek_mode)
+        with set_cuda_backend("beta"):
+            beta_decoder = VideoDecoder(asset.path, device="cuda", seek_mode=seek_mode)
+
+        assert ref_decoder.metadata == beta_decoder.metadata
+
+        for frame_index in [0, 1, 2, 1, 0, 100, 10, 50, 20, 200, 150, 150, 150, 389, 2]:
+            # This is ugly, but OK: the indices values above are relevant for
+            # the NASA_VIDEO.  We need to avoid going out of bounds for other
+            # videos so we cap the frame_index. This test still serves its
+            # purpose: no matter what the range of the video, we're still doing
+            # backwards seeks.
+            frame_index = min(frame_index, len(ref_decoder) - 1)
+
+            ref_frame = ref_decoder.get_frame_at(frame_index)
+            beta_frame = beta_decoder.get_frame_at(frame_index)
+            # TODONVDEC P1 see above
+            if get_ffmpeg_major_version() > 4 and asset is not TEST_SRC_2_720P_MPEG4:
+                torch.testing.assert_close(
+                    beta_frame.data, ref_frame.data, rtol=0, atol=0
+                )
+
+            assert beta_frame.pts_seconds == ref_frame.pts_seconds
+            assert beta_frame.duration_seconds == ref_frame.duration_seconds
+
+    @needs_cuda
+    def test_beta_cuda_interface_cpu_fallback(self):
+        # Non-regression test for the CPU fallback behavior of the BETA CUDA
+        # interface.
+        # We know that the H265_VIDEO asset isn't supported by NVDEC, its
+        # dimensions are too small. We also know that the FFmpeg CUDA interface
+        # fallbacks to the CPU path in such cases. We assert that we fall back
+        # to the CPU path, too.
+
+        ref_dec = VideoDecoder(H265_VIDEO.path, device="cuda")
+
+        # Before accessing any frames, status should be unknown
+        assert not ref_dec.cpu_fallback.status_known
+
+        ref_frame = ref_dec.get_frame_at(0)
+
+        assert "FFmpeg CUDA" in str(ref_dec.cpu_fallback)
+        assert ref_dec.cpu_fallback.status_known
+        assert ref_dec.cpu_fallback
+
+        with set_cuda_backend("beta"):
+            beta_dec = VideoDecoder(H265_VIDEO.path, device="cuda")
+
+        assert "Beta CUDA" in str(beta_dec.cpu_fallback)
+        # For beta interface, status is known immediately
+        assert beta_dec.cpu_fallback.status_known
+        assert beta_dec.cpu_fallback
+
+        beta_frame = beta_dec.get_frame_at(0)
+
+        assert psnr(ref_frame.data, beta_frame.data) > 25
+
+    @needs_cuda
+    def test_beta_cuda_interface_error(self):
+        with pytest.raises(RuntimeError, match="Invalid device string"):
+            VideoDecoder(NASA_VIDEO.path, device="cuda:0:bad_variant")
+
+    @needs_cuda
+    def test_set_cuda_backend(self):
+        # Tests for the set_cuda_backend() context manager.
+
+        with pytest.raises(ValueError, match="Invalid CUDA backend"):
+            with set_cuda_backend("bad_backend"):
+                pass
+
+        # set_cuda_backend() is meant to be used as a context manager. Using it
+        # as a global call does nothing because the "context" is exited right
+        # away. This is a good thing, we prefer users to use it as a CM only.
+        set_cuda_backend("beta")
+        assert _get_cuda_backend() == "ffmpeg"  # Not changed to "beta".
+
+        # Case insensitive
+        with set_cuda_backend("BETA"):
+            assert _get_cuda_backend() == "beta"
+
+        # Check that the default is the ffmpeg backend
+        assert _get_cuda_backend() == "ffmpeg"
+        dec = VideoDecoder(H265_VIDEO.path, device="cuda")
+        assert "FFmpeg CUDA" in str(dec.cpu_fallback)
+
+        # Check the setting "beta" effectively uses the BETA backend.
+        # We also show that the affects decoder creation only. When the decoder
+        # is created with a given backend, it stays in this backend for the rest
+        # of its life. This is normal and intended.
+        with set_cuda_backend("beta"):
+            dec = VideoDecoder(H265_VIDEO.path, device="cuda")
+        assert _get_cuda_backend() == "ffmpeg"
+        assert "Beta CUDA" in str(dec.cpu_fallback)
+        with set_cuda_backend("ffmpeg"):
+            assert "Beta CUDA" in str(dec.cpu_fallback)
+
+        # Hacky way to ensure passing "cuda:1" is supported by both backends. We
+        # just check that there's an error when passing cuda:N where N is too
+        # high.
+        bad_device_number = torch.cuda.device_count() + 1
+        for backend in ("ffmpeg", "beta"):
+            with pytest.raises(RuntimeError, match="invalid device ordinal"):
+                with set_cuda_backend(backend):
+                    VideoDecoder(H265_VIDEO.path, device=f"cuda:{bad_device_number}")
+
+    def test_cpu_fallback_no_fallback_on_cpu_device(self):
+        """Test that CPU device doesn't trigger fallback (it's not a fallback scenario)."""
+        decoder = VideoDecoder(NASA_VIDEO.path, device="cpu")
+
+        assert decoder.cpu_fallback.status_known
+        _ = decoder[0]
+
+        assert not decoder.cpu_fallback
+        assert "No fallback required" in str(decoder.cpu_fallback)
+
+    @needs_cuda
+    @pytest.mark.parametrize("device", cuda_devices())
+    def test_cpu_fallback_h265_video(self, device):
+        """Test that H265 video triggers CPU fallback on CUDA interfaces."""
+        # H265_VIDEO is known to trigger CPU fallback on CUDA
+        # because its dimensions are too small
+        decoder, _ = make_video_decoder(H265_VIDEO.path, device=device)
+
+        if "beta" in device:
+            # For beta interface, status is known immediately
+            assert decoder.cpu_fallback.status_known
+            assert decoder.cpu_fallback
+            # Beta interface provides the specific reason for fallback
+            assert "Video not supported" in str(decoder.cpu_fallback)
+        else:
+            # For FFmpeg interface, status is unknown until first frame is decoded
+            assert not decoder.cpu_fallback.status_known
+            decoder.get_frame_at(0)
+            assert decoder.cpu_fallback.status_known
+            assert decoder.cpu_fallback
+            # FFmpeg interface doesn't know the specific reason
+            assert "Unknown reason - try the Beta interface to know more" in str(
+                decoder.cpu_fallback
+            )
+
+    @needs_cuda
+    @pytest.mark.parametrize("device", cuda_devices())
+    def test_cpu_fallback_no_fallback_on_supported_video(self, device):
+        """Test that supported videos don't trigger fallback on CUDA."""
+        decoder, _ = make_video_decoder(NASA_VIDEO.path, device=device)
+
+        decoder[0]
+
+        assert not decoder.cpu_fallback
+        assert "No fallback required" in str(decoder.cpu_fallback)
+
+
+class TestAudioDecoder:
+    @pytest.mark.parametrize(
+        "asset", (NASA_AUDIO, NASA_AUDIO_MP3, SINE_MONO_S32, SINE_16_CHANNEL_S16)
+    )
+    def test_metadata(self, asset):
+        decoder = AudioDecoder(asset.path)
+        assert isinstance(decoder.metadata, AudioStreamMetadata)
+
+        assert (
+            decoder.stream_index
+            == decoder.metadata.stream_index
+            == asset.default_stream_index
+        )
+
+        expected_duration_seconds_from_header = asset.duration_seconds
+        if asset == NASA_AUDIO_MP3 and get_ffmpeg_major_version() >= 8:
+            expected_duration_seconds_from_header = 13.056
+
+        assert decoder.metadata.duration_seconds_from_header == pytest.approx(
+            expected_duration_seconds_from_header
+        )
+        assert decoder.metadata.sample_rate == asset.sample_rate
+        assert decoder.metadata.num_channels == asset.num_channels
+        assert decoder.metadata.sample_format == asset.sample_format
+
+    @pytest.mark.parametrize("asset", (NASA_AUDIO, NASA_AUDIO_MP3))
+    def test_error(self, asset):
+        decoder = AudioDecoder(asset.path)
+
+        with pytest.raises(ValueError, match="Invalid start seconds"):
+            decoder.get_samples_played_in_range(start_seconds=3, stop_seconds=2)
+
+        with pytest.raises(RuntimeError, match="No audio frames were decoded"):
+            decoder.get_samples_played_in_range(start_seconds=9999)
+
+    @pytest.mark.parametrize("asset", (NASA_AUDIO, NASA_AUDIO_MP3))
+    def test_negative_start(self, asset):
+        decoder = AudioDecoder(asset.path)
+        samples = decoder.get_samples_played_in_range(start_seconds=-1300)
+        reference_samples = decoder.get_samples_played_in_range()
+        torch.testing.assert_close(samples.data, reference_samples.data)
+        assert samples.pts_seconds == reference_samples.pts_seconds
+
+    @pytest.mark.parametrize("asset", (NASA_AUDIO, NASA_AUDIO_MP3))
+    @pytest.mark.parametrize("stop_seconds", (None, "duration", 99999999))
+    def test_get_all_samples_with_range(self, asset, stop_seconds):
+        decoder = AudioDecoder(asset.path)
+
+        if stop_seconds == "duration":
+            stop_seconds = asset.duration_seconds
+
+        samples = decoder.get_samples_played_in_range(stop_seconds=stop_seconds)
+
+        reference_frames = asset.get_frame_data_by_range(
+            start=0, stop=asset.get_frame_index(pts_seconds=asset.duration_seconds) + 1
+        )
+
+        torch.testing.assert_close(samples.data, reference_frames)
+        assert samples.sample_rate == asset.sample_rate
+        assert samples.pts_seconds == asset.get_frame_info(idx=0).pts_seconds
+
+    @pytest.mark.parametrize("asset", (NASA_AUDIO, NASA_AUDIO_MP3, SINE_16_CHANNEL_S16))
+    def test_get_all_samples(self, asset):
+        decoder = AudioDecoder(asset.path)
+        torch.testing.assert_close(
+            decoder.get_all_samples().data,
+            decoder.get_samples_played_in_range().data,
+        )
+
+    @pytest.mark.parametrize("asset", (NASA_AUDIO, NASA_AUDIO_MP3))
+    def test_at_frame_boundaries(self, asset):
+        decoder = AudioDecoder(asset.path)
+
+        start_frame_index, stop_frame_index = 10, 40
+        start_seconds = asset.get_frame_info(start_frame_index).pts_seconds
+        stop_seconds = asset.get_frame_info(stop_frame_index).pts_seconds
+
+        samples = decoder.get_samples_played_in_range(
+            start_seconds=start_seconds, stop_seconds=stop_seconds
+        )
+
+        reference_frames = asset.get_frame_data_by_range(
+            start=start_frame_index, stop=stop_frame_index
+        )
+
+        assert samples.pts_seconds == start_seconds
+        num_samples = samples.data.shape[1]
+        assert (
+            num_samples
+            == reference_frames.shape[1]
+            == (stop_seconds - start_seconds) * decoder.metadata.sample_rate
+        )
+        torch.testing.assert_close(samples.data, reference_frames)
+        assert samples.sample_rate == asset.sample_rate
+
+    @pytest.mark.parametrize("asset", (NASA_AUDIO, NASA_AUDIO_MP3))
+    def test_not_at_frame_boundaries(self, asset):
+        decoder = AudioDecoder(asset.path)
+
+        start_frame_index, stop_frame_index = 10, 40
+        start_frame_info = asset.get_frame_info(start_frame_index)
+        stop_frame_info = asset.get_frame_info(stop_frame_index)
+        start_seconds = start_frame_info.pts_seconds + (
+            start_frame_info.duration_seconds / 2
+        )
+        stop_seconds = stop_frame_info.pts_seconds + (
+            stop_frame_info.duration_seconds / 2
+        )
+        samples = decoder.get_samples_played_in_range(
+            start_seconds=start_seconds, stop_seconds=stop_seconds
+        )
+
+        reference_frames = asset.get_frame_data_by_range(
+            start=start_frame_index, stop=stop_frame_index + 1
+        )
+
+        assert samples.pts_seconds == start_seconds
+        num_samples = samples.data.shape[1]
+        assert num_samples < reference_frames.shape[1]
+        assert (
+            num_samples == (stop_seconds - start_seconds) * decoder.metadata.sample_rate
+        )
+        assert samples.sample_rate == asset.sample_rate
+
+    @pytest.mark.parametrize("asset", (NASA_AUDIO, NASA_AUDIO_MP3))
+    def test_start_equals_stop(self, asset):
+        decoder = AudioDecoder(asset.path)
+        samples = decoder.get_samples_played_in_range(start_seconds=3, stop_seconds=3)
+        assert samples.data.shape == (asset.num_channels, 0)
+
+    def test_frame_start_is_not_zero(self):
+        # For NASA_AUDIO_MP3, the first frame is not at 0, it's at 0.138125.
+        # So if we request (start, stop) = (0.05, None), we shouldn't be
+        # truncating anything.
+
+        asset = NASA_AUDIO_MP3
+        start_seconds = 0.05  # this is less than the first frame's pts
+        stop_frame_index = 10
+        stop_seconds = asset.get_frame_info(stop_frame_index).pts_seconds
+
+        decoder = AudioDecoder(asset.path)
+
+        samples = decoder.get_samples_played_in_range(
+            start_seconds=start_seconds, stop_seconds=stop_seconds
+        )
+
+        reference_frames = asset.get_frame_data_by_range(start=0, stop=stop_frame_index)
+        torch.testing.assert_close(samples.data, reference_frames)
+
+        # Non-regression test for https://github.com/pytorch/torchcodec/issues/567
+        # If we ask for start < stop <= first_frame_pts, we should raise.
+        with pytest.raises(RuntimeError, match="No audio frames were decoded"):
+            decoder.get_samples_played_in_range(start_seconds=0, stop_seconds=0.05)
+
+        first_frame_pts_seconds = asset.get_frame_info(idx=0).pts_seconds
+        with pytest.raises(RuntimeError, match="No audio frames were decoded"):
+            decoder.get_samples_played_in_range(
+                start_seconds=0, stop_seconds=first_frame_pts_seconds
+            )
+
+        # Documenting an edge case: we ask for samples barely beyond the start
+        # of the first frame. The C++ decoder returns the first frame, which
+        # gets (correctly!) truncated by the AudioDecoder, and we end up with
+        # empty data.
+        samples = decoder.get_samples_played_in_range(
+            start_seconds=0, stop_seconds=first_frame_pts_seconds + 1e-5
+        )
+        assert samples.data.shape == (2, 0)
+        assert samples.pts_seconds == first_frame_pts_seconds
+        assert samples.duration_seconds == 0
+
+        # if we ask for a little bit more samples, we get non-empty data
+        samples = decoder.get_samples_played_in_range(
+            start_seconds=0, stop_seconds=first_frame_pts_seconds + 1e-3
+        )
+        assert samples.data.shape == (2, 8)
+        assert samples.pts_seconds == first_frame_pts_seconds
+
+    def test_single_channel(self):
+        asset = SINE_MONO_S32
+        decoder = AudioDecoder(asset.path)
+
+        samples = decoder.get_samples_played_in_range(stop_seconds=2)
+        assert samples.data.shape[0] == asset.num_channels == 1
+
+    def test_format_conversion(self):
+        asset = SINE_MONO_S32
+        decoder = AudioDecoder(asset.path)
+        assert decoder.metadata.sample_format == asset.sample_format == "s32"
+
+        all_samples = decoder.get_samples_played_in_range()
+        assert all_samples.data.dtype == torch.float32
+
+        reference_frames = asset.get_frame_data_by_range(start=0, stop=asset.num_frames)
+        torch.testing.assert_close(all_samples.data, reference_frames)
+
+    @pytest.mark.parametrize(
+        "start_seconds, stop_seconds",
+        (
+            (0, None),
+            (0, 4),
+            (0, 3),
+            (2, None),
+            (2, 3),
+        ),
+    )
+    def test_sample_rate_conversion(self, start_seconds, stop_seconds):
+        # When start_seconds is not exactly 0, we have to increase the tolerance
+        # a bit. This is because sample_rate conversion relies on a sliding
+        # window of samples: if we start decoding a stream in the middle, the
+        # first few samples we're decoding aren't able to take advantage of the
+        # preceeding samples for sample-rate conversion. This leads to a
+        # slightly different sample-rate conversion that we would otherwise get,
+        # had we started the stream from the beginning.
+        atol = 1e-6 if start_seconds == 0 else 1e-2
+        rtol = 1e-6
+
+        # Upsample
+        decoder = AudioDecoder(SINE_MONO_S32_44100.path)
+        assert decoder.metadata.sample_rate == 44_100
+        frames_44100_native = decoder.get_samples_played_in_range(
+            start_seconds=start_seconds, stop_seconds=stop_seconds
+        )
+        assert frames_44100_native.sample_rate == 44_100
+
+        decoder = AudioDecoder(SINE_MONO_S32.path, sample_rate=44_100)
+        frames_upsampled_to_44100 = decoder.get_samples_played_in_range(
+            start_seconds=start_seconds, stop_seconds=stop_seconds
+        )
+        assert decoder.metadata.sample_rate == 16_000
+        assert frames_upsampled_to_44100.sample_rate == 44_100
+
+        torch.testing.assert_close(
+            frames_upsampled_to_44100.data,
+            frames_44100_native.data,
+            atol=atol,
+            rtol=rtol,
+        )
+
+        # Downsample
+        decoder = AudioDecoder(SINE_MONO_S32_8000.path)
+        assert decoder.metadata.sample_rate == 8000
+        frames_8000_native = decoder.get_samples_played_in_range(
+            start_seconds=start_seconds, stop_seconds=stop_seconds
+        )
+        assert frames_8000_native.sample_rate == 8000
+
+        decoder = AudioDecoder(SINE_MONO_S32.path, sample_rate=8000)
+        frames_downsampled_to_8000 = decoder.get_samples_played_in_range(
+            start_seconds=start_seconds, stop_seconds=stop_seconds
+        )
+        assert decoder.metadata.sample_rate == 16_000
+        assert frames_downsampled_to_8000.sample_rate == 8000
+
+        torch.testing.assert_close(
+            frames_downsampled_to_8000.data,
+            frames_8000_native.data,
+            atol=atol,
+            rtol=rtol,
+        )
+
+    def test_sample_rate_conversion_stereo(self):
+        # Non-regression test for https://github.com/pytorch/torchcodec/pull/584
+        asset = NASA_AUDIO_MP3
+        assert asset.sample_rate == 8000
+        assert asset.num_channels == 2
+        decoder = AudioDecoder(asset.path, sample_rate=44_100)
+        decoder.get_samples_played_in_range()
+
+    def test_downsample_empty_frame(self):
+        # Non-regression test for
+        # https://github.com/pytorch/torchcodec/pull/586: when downsampling  by
+        # a great factor, if an input frame has a small amount of sample, the
+        # resampled frame (as output by swresample) may contain zero sample. We
+        # make sure we handle this properly.
+        #
+        # NASA_AUDIO_MP3_44100's first frame has only 47 samples which triggers
+        # the test scenario:
+        # ```
+        # » ffprobe -v error -hide_banner -select_streams a:0 -show_frames -of json test/resources/nasa_13013.mp4.audio_44100.mp3 | grep nb_samples | head -n 3
+        # "nb_samples": 47,
+        # "nb_samples": 1152,
+        # "nb_samples": 1152,
+        # ```
+        asset = NASA_AUDIO_MP3_44100
+        assert asset.sample_rate == 44_100
+        decoder = AudioDecoder(asset.path, sample_rate=8_000)
+        frames_44100_to_8000 = decoder.get_samples_played_in_range()
+
+        # Just checking correctness now
+        asset = NASA_AUDIO_MP3
+        assert asset.sample_rate == 8_000
+        decoder = AudioDecoder(asset.path)
+        frames_8000 = decoder.get_samples_played_in_range()
+        torch.testing.assert_close(
+            frames_44100_to_8000.data, frames_8000.data, atol=0.03, rtol=0
+        )
+
+    def test_decode_s16_ffmpeg4(self):
+        # Non-regression test for https://github.com/pytorch/torchcodec/issues/843
+        # Ensures that decoding s16 on FFmpeg4 handles
+        # unset input channel count and layout
+
+        asset = SINE_MONO_S16
+        decoder = AudioDecoder(asset.path)
+        assert decoder.metadata.sample_rate == asset.sample_rate
+        assert decoder.metadata.sample_format == asset.sample_format
+
+        test_samples = decoder.get_samples_played_in_range()
+        assert test_samples.data.shape[0] == decoder.metadata.num_channels
+        assert test_samples.sample_rate == decoder.metadata.sample_rate
+        reference_frames = asset.get_frame_data_by_range(
+            start=0, stop=1, stream_index=0
+        )
+        torch.testing.assert_close(
+            test_samples.data[0], reference_frames, atol=0, rtol=0
+        )
+
+    @pytest.mark.parametrize("asset", (NASA_AUDIO, NASA_AUDIO_MP3))
+    @pytest.mark.parametrize("sample_rate", (None, 8000, 16_000, 44_1000))
+    def test_samples_duration(self, asset, sample_rate):
+        decoder = AudioDecoder(asset.path, sample_rate=sample_rate)
+        samples = decoder.get_samples_played_in_range(start_seconds=1, stop_seconds=2)
+        assert samples.duration_seconds == 1
+
+    @pytest.mark.parametrize("asset", (SINE_MONO_S32, NASA_AUDIO_MP3))
+    # Note that we parametrize over sample_rate as well, so that we can ensure
+    # that the extra tensor allocation that happens within
+    # maybeFlushSwrBuffers() is correct.
+    @pytest.mark.parametrize("sample_rate", (None, 16_000))
+    @pytest.mark.parametrize(
+        "num_channels",
+        (
+            1,
+            2,
+            8,
+            16,
+            pytest.param(
+                24,
+                marks=pytest.mark.skipif(
+                    get_ffmpeg_major_version() == 4 and get_ffmpeg_minor_version() < 4,
+                    reason="24 channel layout requires FFmpeg >= 4.4",
+                ),
+            ),
+            None,
+        ),
+    )
+    def test_num_channels(self, asset, sample_rate, num_channels):
+        decoder = AudioDecoder(
+            asset.path, sample_rate=sample_rate, num_channels=num_channels
+        )
+        samples = decoder.get_all_samples()
+
+        if num_channels is None:
+            num_channels = asset.num_channels
+
+        assert samples.data.shape[0] == num_channels
+
+    @pytest.mark.parametrize("asset", (SINE_MONO_S32, NASA_AUDIO_MP3))
+    def test_num_channels_errors(self, asset):
+        with pytest.raises(RuntimeError, match="num_channels must be > 0"):
+            AudioDecoder(asset.path, num_channels=0)
+        for num_channels in (15, 23):
+            with pytest.raises(RuntimeError, match="Couldn't initialize SwrContext:"):
+                decoder = AudioDecoder(asset.path, num_channels=num_channels)
+                # Call get_all_samples to trigger num_channels conversion.
+                # FFmpeg fails to find a default layout for certain channel counts,
+                # which causes SwrContext to fail to initialize.
+                decoder.get_all_samples()

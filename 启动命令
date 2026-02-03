@@ -1,0 +1,174 @@
+cd /home/leaprobotics002/project/lerobot_upstream_ws
+source venv_gpu/bin/activate
+
+
+令牌hugging face  名称lfc
+hf_TOKEN_REDACTED
+
+
+
+
+
+
+
+
+过渡代码，可删除
+source /home/leaprobotics002/project/lerobot_upstream_ws/venv_gpu/bin/activate
+pip install "transformers==4.45.2" "tokenizers==0.19.1"
+python -c "import transformers; print(transformers.__version__)"
+source /home/leaprobotics002/project/lerobot_upstream_ws/venv_gpu/bin/activate
+pip install "transformers==4.45.2" "tokenizers==0.20.3"
+python -c "import transformers, tokenizers; print(transformers.__version__, tokenizers.__version__)"
+
+# 测试遥操作
+./my_scripts/teleoperate_for_data_collection.sh
+
+# 开始数据采集
+./my_scripts/record_dataset.sh
+
+cd /home/leaprobotics002/project/lerobot_upstream_ws
+./my_scripts/record_dataset.sh
+
+
+# 1. 采集新任务数据（单次，25回合）
+cd /home/leaprobotics002/project/lerobot_upstream_ws
+./my_scripts/record_new_task.sh pick_and_place 25 "Pick and place the cube" 30 5
+
+# 2. 采集新任务数据（多轮，5轮，每轮25回合）
+./my_scripts/record_multi_rounds_new_task.sh Straighten_the_blue_cup 5 25 "Straighten the blue cup"
+
+# 3. 运行推理（自动使用推理数据集路径，不会与手动采集混淆）
+./my_scripts/inference_model.sh
+
+# 4. ACT训练（极致资源优化版本，以HIL-SERL为主项目）
+# 优化策略：优先保证HIL-SERL资源，ACT训练最小化占用
+# 优化参数：batch_size=2, num_workers=0
+# 预计内存占用：~3-4 GB（原~10 GB，减少60-70%）
+# 预计GPU显存：~4-5 GB（原~7 GB，减少30-40%）
+# ⚠️ 注意：必须先启动HIL-SERL，再启动ACT训练
+./my_scripts/train_act_optimized_for_dual_training.sh
+
+cd /home/leaprobotics002/project/lerobot_upstream_ws
+./my_scripts/record_multi_rounds_new_task.sh Straighten_the_blue_cup 3 25 "Straighten the blue cup" 30 5 3
+
+
+
+
+调整配置：现在俯视摄像头，也是主摄像头是video6，2号摄像头，也就是侧摄像头是video2,末端摄像头是video8。从机械臂（被控机械臂）是acm0,主机械臂是acm1
+lerobot-teleoperate \
+    --robot.type=so101_follower \
+    --robot.port=/dev/ttyACM0 \
+    --robot.id=my_awesome_follower_arm \
+    --teleop.type=so101_leader \
+    --teleop.port=/dev/ttyACM1 \
+    --teleop.id=my_awesome_leader_arm
+
+校准领导臂
+lerobot-calibrate \
+    --teleop.type=so101_leader \
+    --teleop.port=/dev/ttyACM1 \
+    --teleop.id=my_awesome_leader_arm
+    
+cd /home/leaprobotics002/project/lerobot_upstream_ws
+source venv_gpu/bin/activate
+遥控操作
+lerobot-teleoperate \
+    --robot.type=so101_follower \
+    --robot.port=/dev/ttyACM0 \
+    --robot.id=my_awesome_follower_arm \
+    --teleop.type=so101_leader \
+    --teleop.port=/dev/ttyACM1 \
+    --teleop.id=my_awesome_leader_arm
+
+ bash HIL-SERL/scripts/start_learner_pretrain.sh
+
+
+重启 Learner
+停掉当前 Learner 进程，再重新跑一次：
+     cd /home/leaprobotics002/project/lerobot_upstream_ws   
+       source venv_gpu/bin/activate    
+        bash HIL-SERL/scripts/start_learner.sh
+这样之前为「旧 Actor」服务的那 3 个卡住的 gRPC 连接会被清掉，Learner 会重新在干净状态下监听 50051。
+等 Learner 完全起来后再起 Actor
+看 Learner 日志里出现「gRPC server started」之类、且没有报错后，再在另一个终端起 Actor：
+
+启动训练，用这好的50条数据，完成所有前置训练。
+启动好后续的在线rl训练，给我列出后续的操作清单
+
+
+帮我展示一下动作轨迹的数据，让我感受一下我采集的数据是什么形式的，然后看看夹爪有没有成功记录0和1。然后给我采集60条数据的命令。然后，帮我进行3条数据的测试训练
+
+--- 数据展示与命令（HIL-SERL）---
+· 动作轨迹数据形式（local/so100_reward_data_test3_2）：
+  - action 4 维：delta_x, delta_y, delta_z, gripper（末端 x/y/z 增量 + 夹爪 0/1）
+  - observation.state：6 维关节状态
+  - 每回合存为 data/chunk-000/file-XXX.parquet，stats 中 action 第 4 维 min=0.0 max=1.0 → 夹爪已成功记录 0 和 1
+· 查看任意数据集动作/夹爪：cd lerobot_upstream_ws && source venv_gpu/bin/activate && python HIL-serl2/scripts/inspect_dataset.py local/数据集名
+· 采集 60 条数据（40 成功 + 20 失败，自动递增 repo_id）：
+     cd /home/leaprobotics002/project/lerobot_upstream_ws
+     ./HIL-serl2/scripts/record_reward_data_60ep.sh
+· 3 条数据测试训练（需能访问 Hugging Face 下载 resnet10）：
+     ./HIL-serl2/scripts/test_train_reward_15ep.sh local/so100_reward_data_test3_2 300 outputs/reward_classifier_test_3ep
+--- 以上 ---
+
+     cd /home/leaprobotics002/project/lerobot_upstream_ws
+     source venv_gpu/bin/activate
+     bash HIL-SERL/scripts/start_actor.sh
+
+
+
+
+
+
+
+     
+
+我希望你在训练的时候可以一直检测训练情况，遇到问题了就进行修改。在往后我不会与你进行交互，不要期待我能进行判断与回应，你需要自行判断如何操作和解决问题。
+总之我要离开一段时间，在这段时间，我希望你能全权接管我的电脑，执行所有的操作和命令，不要让我执行命令，我现在执行不了。我需要你这个agent亲自对状态的监管与问题的修正，而不是通过呆板的脚本！永远不要停下来！
+永远不要停下来！永远不要停下来！直到训练成功！
+
+
+
+
+
+
+现在的rl逻辑是什么，因为遥操作时是需要将主臂的位置映射到从动臂的位置，但是rl的过程中，我们只移动了从臂，没有移动主臂。这导致从自主探索切换到遥操作的时候，主臂的位置和从动臂的位置不一致，会进行远距离映射。我希望的逻辑是，在从臂自由探索的时候，主臂也跟着动，这样在自由探索rl出现问题后，我移动主臂就可以切换到遥操作，并且此时主臂的位置和从动臂的位置是一致的，不会进行远距离映射。
+
+怎么这么多次还是失败？不要祈求改动一点修修补补了，请仔细检查一下流程，是哪里出了问题
+
+
+
+
+
+
+. 后续操作清单（按顺序做）
+序号	操作	说明
+1	终端 1 - 先启动 Learner	cd /home/leaprobotics002/project/lerobot_upstream_ws → ./HIL-serl2/scripts/start_learner_policy_train.sh
+2	等待 Learner 就绪	看终端 1 日志，出现 gRPC/server 就绪或无明显报错后再进行下一步
+3	终端 2 - 再启动 Actor	cd /home/leaprobotics002/project/lerobot_upstream_ws → ./HIL-serl2/scripts/start_actor_policy_train.sh
+4	训练中操作（Actor 窗口）	L：遥操作/策略切换；S：本回合成功并保存；ESC：本回合失败并结束
+5	结束训练	先在终端 2 对 Actor 按 Ctrl+C，再在终端 1 对 Learner 按 Ctrl+C
+
+用训练好的 checkpoint 做纯推理（不连 Learner）：
+  cd /home/leaprobotics002/project/lerobot_upstream_ws
+  ./HIL-serl2/scripts/start_inference.sh
+  默认用 checkpoints/last；指定步数：./HIL-serl2/scripts/start_inference.sh outputs/train/hil_online_policy_train/checkpoints/200000
+  按 Ctrl+C 退出；可选 L 遥操作、ESC 结束回合
+
+
+
+
+
+cd /home/leaprobotics002/project/lerobot_upstream_ws
+source venv_gpu/bin/activate
+python pi05/zdywenjian/scripts/deploy_pi05_with_camera.py --robot_port /dev/ttyACM0
+
+
+
+
+
+
+
+
+cd /home/leaprobotics002/project/lerobot_upstream_ws
+./HIL-serl2/scripts/start_learner_policy_train.sh

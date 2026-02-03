@@ -1,0 +1,40 @@
+{
+  "dataset": {
+    "repo_id": "<your_hf_id>/so100_reward_data",
+    "root": null,
+    "episodes": null,
+    "video_backend": "pyav"
+  },
+  "policy": {
+    "type": "reward_classifier",
+    "model_name": "/home/leaprobotics002/project/lerobot_upstream_ws/HIL-serl2/resnet10",
+    "model_type": "cnn",
+    "num_cameras": 2,
+    "num_classes": 2,
+    "hidden_dim": 256,
+    "dropout_rate": 0.1,
+    "learning_rate": 0.0001,
+    "device": "cuda",
+    "use_amp": true,
+    "input_features": {
+      "observation.images.front": {
+        "type": "VISUAL",
+        "shape": [3, 128, 128]
+      },
+      "observation.images.side": {
+        "type": "VISUAL",
+        "shape": [3, 128, 128]
+      }
+    }
+  },
+  "batch_size": 32,
+  "steps": 5000,
+  "num_workers": 4,
+  "output_dir": null,
+  "job_name": null,
+  "wandb": {
+    "enable": false,
+    "project": "lerobot_reward_classifier",
+    "entity": null
+  }
+}

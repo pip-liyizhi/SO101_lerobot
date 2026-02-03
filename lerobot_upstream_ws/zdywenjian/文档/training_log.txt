@@ -1,0 +1,319 @@
+============================================================
+Pi 0.5 LoRA 多数据集训练（智能版 V2）
+============================================================
+
+
+使用输出目录: pi05/outputs/pi05_lora_multi_datasets
+使用数据集路径: /home/leaprobotics002/project/lerobot_upstream_ws/pi05/data/merged_dataset
+
+INFO 2026-02-03 11:07:50 ot_train.py:195 {'batch_size': 2,
+ 'checkpoint_path': None,
+ 'dataset': {'episodes': None,
+             'image_transforms': {'enable': False,
+                                  'max_num_transforms': 3,
+                                  'random_order': False,
+                                  'tfs': {'affine': {'kwargs': {'degrees': [-5.0,
+                                                                            5.0],
+                                                                'translate': [0.05,
+                                                                              0.05]},
+                                                     'type': 'RandomAffine',
+                                                     'weight': 1.0},
+                                          'brightness': {'kwargs': {'brightness': [0.8,
+                                                                                   1.2]},
+                                                         'type': 'ColorJitter',
+                                                         'weight': 1.0},
+                                          'contrast': {'kwargs': {'contrast': [0.8,
+                                                                               1.2]},
+                                                       'type': 'ColorJitter',
+                                                       'weight': 1.0},
+                                          'hue': {'kwargs': {'hue': [-0.05,
+                                                                     0.05]},
+                                                  'type': 'ColorJitter',
+                                                  'weight': 1.0},
+                                          'saturation': {'kwargs': {'saturation': [0.5,
+                                                                                   1.5]},
+                                                         'type': 'ColorJitter',
+                                                         'weight': 1.0},
+                                          'sharpness': {'kwargs': {'sharpness': [0.5,
+                                                                                 1.5]},
+                                                        'type': 'SharpnessJitter',
+                                                        'weight': 1.0}}},
+             'repo_id': 'seeedstudio123/pi05_merged_dataset',
+             'revision': None,
+             'root': '/home/leaprobotics002/project/lerobot_upstream_ws/pi05/data/merged_dataset',
+             'streaming': False,
+             'use_imagenet_stats': True,
+             'video_backend': 'pyav'},
+ 'env': None,
+ 'eval': {'batch_size': 2, 'n_episodes': 50, 'use_async_envs': False},
+ 'eval_freq': 20000,
+ 'job_name': 'pi05_lora_multi',
+ 'log_freq': 200,
+ 'num_workers': 0,
+ 'optimizer': {'betas': [0.9, 0.95],
+               'eps': 1e-08,
+               'grad_clip_norm': 1.0,
+               'lr': 2.5e-05,
+               'type': 'adamw',
+               'weight_decay': 0.01},
+ 'output_dir': 'pi05/outputs/pi05_lora_multi_datasets',
+ 'peft': {'full_training_modules': None,
+          'init_type': None,
+          'method_type': 'LORA',
+          'r': 16,
+          'target_modules': None},
+ 'policy': {'action_expert_variant': 'gemma_300m',
+            'chunk_size': 50,
+            'compile_mode': 'max-autotune',
+            'compile_model': False,
+            'device': 'cuda',
+            'dtype': 'bfloat16',
+            'empty_cameras': 0,
+            'freeze_vision_encoder': False,
+            'gradient_checkpointing': True,
+            'image_resolution': [224, 224],
+            'input_features': {},
+            'license': None,
+            'max_action_dim': 32,
+            'max_period': 4.0,
+            'max_state_dim': 32,
+            'min_period': 0.004,
+            'n_action_steps': 50,
+            'n_obs_steps': 1,
+            'normalization_mapping': {'ACTION': <NormalizationMode.QUANTILES: 'QUANTILES'>,
+                                      'STATE': <NormalizationMode.QUANTILES: 'QUANTILES'>,
+                                      'VISUAL': <NormalizationMode.IDENTITY: 'IDENTITY'>},
+            'num_inference_steps': 10,
+            'optimizer_betas': [0.9, 0.95],
+            'optimizer_eps': 1e-08,
+            'optimizer_grad_clip_norm': 1.0,
+            'optimizer_lr': 2.5e-05,
+            'optimizer_weight_decay': 0.01,
+            'output_features': {},
+            'paligemma_variant': 'gemma_2b',
+            'pretrained_path': 'pi05/base',
+            'private': None,
+            'push_to_hub': True,
+            'repo_id': 'local_pi05_lora_multi',
+            'rtc_config': None,
+            'scheduler_decay_lr': 2.5e-06,
+            'scheduler_decay_steps': 30000,
+            'scheduler_warmup_steps': 1000,
+            'tags': None,
+            'time_sampling_beta_alpha': 1.5,
+            'time_sampling_beta_beta': 1.0,
+            'time_sampling_offset': 0.001,
+            'time_sampling_scale': 0.999,
+            'tokenizer_max_length': 200,
+            'train_expert_only': False,
+            'type': 'pi05',
+            'use_amp': False,
+            'use_peft': False},
+ 'rabc_epsilon': 1e-06,
+ 'rabc_head_mode': 'sparse',
+ 'rabc_kappa': 0.01,
+ 'rabc_progress_path': None,
+ 'rename_map': {},
+ 'resume': False,
+ 'save_checkpoint': True,
+ 'save_freq': 2000,
+ 'scheduler': {'decay_lr': 2.5e-06,
+               'num_decay_steps': 30000,
+               'num_warmup_steps': 1000,
+               'peak_lr': 2.5e-05,
+               'type': 'cosine_decay_with_warmup'},
+ 'seed': 1000,
+ 'steps': 20000,
+ 'tolerance_s': 0.0001,
+ 'use_policy_training_preset': True,
+ 'use_rabc': False,
+ 'wandb': {'disable_artifact': False,
+           'enable': False,
+           'entity': None,
+           'mode': None,
+           'notes': None,
+           'project': 'lerobot',
+           'run_id': None}}
+INFO 2026-02-03 11:07:50 ot_train.py:203 Logs will be saved locally.
+INFO 2026-02-03 11:07:50 ot_train.py:215 Creating dataset
+Returning existing local_dir `/home/leaprobotics002/project/lerobot_upstream_ws/pi05/data/merged_dataset` as remote repo cannot be accessed in `snapshot_download` (Cannot reach https://huggingface.co/api/datasets/seeedstudio123/pi05_merged_dataset/revision/v3.0: offline mode is enabled. To disable it, please unset the `HF_HUB_OFFLINE` environment variable.).
+WARNING 2026-02-03 11:07:50 download.py:224 Returning existing local_dir `/home/leaprobotics002/project/lerobot_upstream_ws/pi05/data/merged_dataset` as remote repo cannot be accessed in `snapshot_download` (Cannot reach https://huggingface.co/api/datasets/seeedstudio123/pi05_merged_dataset/revision/v3.0: offline mode is enabled. To disable it, please unset the `HF_HUB_OFFLINE` environment variable.).
+INFO 2026-02-03 11:07:50 ot_train.py:233 Creating policy
+INFO 2026-02-03 11:08:19 ing_pi05.py:605 Enabled gradient checkpointing for PI05Pytorch model
+WARNING 2026-02-03 11:08:20 ng_pi05.py:1111 Vision embedding key might need handling: paligemma_with_expert.paligemma.model.vision_tower.vision_model.embeddings.patch_embedding.bias
+WARNING 2026-02-03 11:08:20 ng_pi05.py:1111 Vision embedding key might need handling: paligemma_with_expert.paligemma.model.vision_tower.vision_model.embeddings.patch_embedding.weight
+INFO 2026-02-03 11:08:23 ot_train.py:241 Using PEFT! Wrapping model.
+INFO 2026-02-03 11:08:23 etrained.py:316 Wrapped pi05 with PEFT (LoraConfig)
+INFO 2026-02-03 11:08:23 ot_train.py:288 Creating optimizer and scheduler
+INFO 2026-02-03 11:08:23 hedulers.py:105 Auto-scaling LR scheduler: num_training_steps (20000) < num_decay_steps (30000). Scaling warmup: 1000 → 666, decay: 30000 → 20000 (scale factor: 0.667)
+INFO 2026-02-03 11:08:23 ot_train.py:323 Output dir: pi05/outputs/pi05_lora_multi_datasets
+INFO 2026-02-03 11:08:23 ot_train.py:330 cfg.steps=20000 (20K)
+INFO 2026-02-03 11:08:23 ot_train.py:331 dataset.num_frames=62368 (62K)
+INFO 2026-02-03 11:08:23 ot_train.py:332 dataset.num_episodes=187
+INFO 2026-02-03 11:08:23 ot_train.py:335 Effective batch size: 2 x 1 = 2
+INFO 2026-02-03 11:08:23 ot_train.py:336 num_learnable_params=1287168 (1M)
+INFO 2026-02-03 11:08:23 ot_train.py:337 num_total_params=3618044688 (4B)
+INFO 2026-02-03 11:08:23 ot_train.py:393 Start offline training on a fixed dataset, with effective batch size: 2
+/home/leaprobotics002/project/lerobot_upstream_ws/venv_gpu/lib/python3.12/site-packages/torchvision/io/_video_deprecation_warning.py:9: UserWarning: The video decoding and encoding capabilities of torchvision are deprecated from version 0.22 and will be removed in version 0.24. We recommend that you migrate to TorchCodec, where we'll consolidate the future decoding/encoding capabilities of PyTorch: https://github.com/pytorch/torchcodec
+  warnings.warn(
+INFO 2026-02-03 11:10:16 ot_train.py:423 step:200 smpl:400 ep:1 epch:0.01 loss:0.944 grdn:0.185 lr:3.8e-06 updt_s:0.512 data_s:0.052
+INFO 2026-02-03 11:12:07 ot_train.py:423 step:400 smpl:800 ep:2 epch:0.01 loss:0.888 grdn:0.332 lr:1.1e-05 updt_s:0.503 data_s:0.051
+INFO 2026-02-03 11:13:55 ot_train.py:423 step:600 smpl:1K ep:4 epch:0.02 loss:0.667 grdn:0.540 lr:1.9e-05 updt_s:0.490 data_s:0.050
+INFO 2026-02-03 11:15:44 ot_train.py:423 step:800 smpl:2K ep:5 epch:0.03 loss:0.422 grdn:0.573 lr:2.5e-05 updt_s:0.491 data_s:0.051
+INFO 2026-02-03 11:17:32 ot_train.py:423 step:1K smpl:2K ep:6 epch:0.03 loss:0.268 grdn:0.547 lr:2.5e-05 updt_s:0.490 data_s:0.050
+INFO 2026-02-03 11:19:20 ot_train.py:423 step:1K smpl:2K ep:7 epch:0.04 loss:0.179 grdn:0.528 lr:2.5e-05 updt_s:0.490 data_s:0.050
+INFO 2026-02-03 11:21:08 ot_train.py:423 step:1K smpl:3K ep:8 epch:0.04 loss:0.130 grdn:0.491 lr:2.5e-05 updt_s:0.490 data_s:0.050
+INFO 2026-02-03 11:22:56 ot_train.py:423 step:2K smpl:3K ep:10 epch:0.05 loss:0.111 grdn:0.477 lr:2.5e-05 updt_s:0.491 data_s:0.050
+INFO 2026-02-03 11:24:45 ot_train.py:423 step:2K smpl:4K ep:11 epch:0.06 loss:0.085 grdn:0.427 lr:2.5e-05 updt_s:0.491 data_s:0.050
+INFO 2026-02-03 11:26:33 ot_train.py:423 step:2K smpl:4K ep:12 epch:0.06 loss:0.079 grdn:0.437 lr:2.5e-05 updt_s:0.493 data_s:0.051
+INFO 2026-02-03 11:26:33 ot_train.py:443 Checkpoint policy after step 2000
+INFO 2026-02-03 11:28:23 ot_train.py:423 step:2K smpl:4K ep:13 epch:0.07 loss:0.069 grdn:0.406 lr:2.4e-05 updt_s:0.494 data_s:0.050
+INFO 2026-02-03 11:30:12 ot_train.py:423 step:2K smpl:5K ep:14 epch:0.08 loss:0.071 grdn:0.418 lr:2.4e-05 updt_s:0.495 data_s:0.051
+INFO 2026-02-03 11:32:03 ot_train.py:423 step:3K smpl:5K ep:16 epch:0.08 loss:0.063 grdn:0.401 lr:2.4e-05 updt_s:0.503 data_s:0.050
+INFO 2026-02-03 11:33:52 ot_train.py:423 step:3K smpl:6K ep:17 epch:0.09 loss:0.065 grdn:0.417 lr:2.4e-05 updt_s:0.497 data_s:0.051
+INFO 2026-02-03 11:35:42 ot_train.py:423 step:3K smpl:6K ep:18 epch:0.10 loss:0.059 grdn:0.389 lr:2.4e-05 updt_s:0.498 data_s:0.051
+INFO 2026-02-03 11:37:32 ot_train.py:423 step:3K smpl:6K ep:19 epch:0.10 loss:0.056 grdn:0.387 lr:2.4e-05 updt_s:0.499 data_s:0.051
+INFO 2026-02-03 11:39:21 ot_train.py:423 step:3K smpl:7K ep:20 epch:0.11 loss:0.056 grdn:0.398 lr:2.4e-05 updt_s:0.492 data_s:0.050
+INFO 2026-02-03 11:41:10 ot_train.py:423 step:4K smpl:7K ep:22 epch:0.12 loss:0.054 grdn:0.385 lr:2.3e-05 updt_s:0.492 data_s:0.050
+INFO 2026-02-03 11:42:58 ot_train.py:423 step:4K smpl:8K ep:23 epch:0.12 loss:0.051 grdn:0.384 lr:2.3e-05 updt_s:0.492 data_s:0.050
+INFO 2026-02-03 11:44:47 ot_train.py:423 step:4K smpl:8K ep:24 epch:0.13 loss:0.057 grdn:0.393 lr:2.3e-05 updt_s:0.492 data_s:0.050
+INFO 2026-02-03 11:44:47 ot_train.py:443 Checkpoint policy after step 4000
+INFO 2026-02-03 11:46:38 ot_train.py:423 step:4K smpl:8K ep:25 epch:0.13 loss:0.054 grdn:0.388 lr:2.3e-05 updt_s:0.505 data_s:0.051
+INFO 2026-02-03 11:48:29 ot_train.py:423 step:4K smpl:9K ep:26 epch:0.14 loss:0.049 grdn:0.378 lr:2.3e-05 updt_s:0.504 data_s:0.051
+INFO 2026-02-03 11:50:21 ot_train.py:423 step:5K smpl:9K ep:28 epch:0.15 loss:0.056 grdn:0.408 lr:2.2e-05 updt_s:0.506 data_s:0.051
+INFO 2026-02-03 11:52:11 ot_train.py:423 step:5K smpl:10K ep:29 epch:0.15 loss:0.047 grdn:0.368 lr:2.2e-05 updt_s:0.500 data_s:0.053
+INFO 2026-02-03 11:54:01 ot_train.py:423 step:5K smpl:10K ep:30 epch:0.16 loss:0.052 grdn:0.391 lr:2.2e-05 updt_s:0.499 data_s:0.050
+INFO 2026-02-03 11:55:53 ot_train.py:423 step:5K smpl:10K ep:31 epch:0.17 loss:0.051 grdn:0.401 lr:2.2e-05 updt_s:0.506 data_s:0.051
+INFO 2026-02-03 11:57:44 ot_train.py:423 step:5K smpl:11K ep:32 epch:0.17 loss:0.055 grdn:0.411 lr:2.1e-05 updt_s:0.504 data_s:0.051
+INFO 2026-02-03 11:59:34 ot_train.py:423 step:6K smpl:11K ep:34 epch:0.18 loss:0.048 grdn:0.391 lr:2.1e-05 updt_s:0.498 data_s:0.050
+INFO 2026-02-03 12:01:22 ot_train.py:423 step:6K smpl:12K ep:35 epch:0.19 loss:0.046 grdn:0.387 lr:2.1e-05 updt_s:0.491 data_s:0.050
+INFO 2026-02-03 12:03:14 ot_train.py:423 step:6K smpl:12K ep:36 epch:0.19 loss:0.050 grdn:0.403 lr:2.1e-05 updt_s:0.506 data_s:0.052
+INFO 2026-02-03 12:03:14 ot_train.py:443 Checkpoint policy after step 6000
+INFO 2026-02-03 12:05:05 ot_train.py:423 step:6K smpl:12K ep:37 epch:0.20 loss:0.050 grdn:0.401 lr:2.0e-05 updt_s:0.502 data_s:0.051
+INFO 2026-02-03 12:06:56 ot_train.py:423 step:6K smpl:13K ep:38 epch:0.21 loss:0.049 grdn:0.394 lr:2.0e-05 updt_s:0.501 data_s:0.052
+INFO 2026-02-03 12:08:45 ot_train.py:423 step:7K smpl:13K ep:40 epch:0.21 loss:0.050 grdn:0.394 lr:2.0e-05 updt_s:0.496 data_s:0.051
+INFO 2026-02-03 12:10:37 ot_train.py:423 step:7K smpl:14K ep:41 epch:0.22 loss:0.046 grdn:0.389 lr:1.9e-05 updt_s:0.504 data_s:0.052
+INFO 2026-02-03 12:12:28 ot_train.py:423 step:7K smpl:14K ep:42 epch:0.22 loss:0.045 grdn:0.385 lr:1.9e-05 updt_s:0.503 data_s:0.051
+INFO 2026-02-03 12:14:18 ot_train.py:423 step:7K smpl:14K ep:43 epch:0.23 loss:0.043 grdn:0.375 lr:1.9e-05 updt_s:0.499 data_s:0.051
+INFO 2026-02-03 12:16:06 ot_train.py:423 step:7K smpl:15K ep:44 epch:0.24 loss:0.045 grdn:0.378 lr:1.8e-05 updt_s:0.489 data_s:0.050
+INFO 2026-02-03 12:17:56 ot_train.py:423 step:8K smpl:15K ep:46 epch:0.24 loss:0.044 grdn:0.382 lr:1.8e-05 updt_s:0.501 data_s:0.051
+INFO 2026-02-03 12:19:45 ot_train.py:423 step:8K smpl:16K ep:47 epch:0.25 loss:0.046 grdn:0.383 lr:1.8e-05 updt_s:0.493 data_s:0.051
+INFO 2026-02-03 12:21:35 ot_train.py:423 step:8K smpl:16K ep:48 epch:0.26 loss:0.040 grdn:0.363 lr:1.7e-05 updt_s:0.498 data_s:0.051
+INFO 2026-02-03 12:21:35 ot_train.py:443 Checkpoint policy after step 8000
+INFO 2026-02-03 12:23:30 ot_train.py:423 step:8K smpl:16K ep:49 epch:0.26 loss:0.042 grdn:0.373 lr:1.7e-05 updt_s:0.520 data_s:0.054
+INFO 2026-02-03 12:25:20 ot_train.py:423 step:8K smpl:17K ep:50 epch:0.27 loss:0.046 grdn:0.380 lr:1.7e-05 updt_s:0.498 data_s:0.051
+INFO 2026-02-03 12:27:11 ot_train.py:423 step:9K smpl:17K ep:52 epch:0.28 loss:0.043 grdn:0.371 lr:1.6e-05 updt_s:0.505 data_s:0.051
+INFO 2026-02-03 12:29:02 ot_train.py:423 step:9K smpl:18K ep:53 epch:0.28 loss:0.043 grdn:0.380 lr:1.6e-05 updt_s:0.503 data_s:0.051
+INFO 2026-02-03 12:30:53 ot_train.py:423 step:9K smpl:18K ep:54 epch:0.29 loss:0.039 grdn:0.362 lr:1.6e-05 updt_s:0.504 data_s:0.051
+INFO 2026-02-03 12:32:41 ot_train.py:423 step:9K smpl:18K ep:55 epch:0.30 loss:0.041 grdn:0.369 lr:1.5e-05 updt_s:0.491 data_s:0.050
+INFO 2026-02-03 12:34:30 ot_train.py:423 step:9K smpl:19K ep:56 epch:0.30 loss:0.045 grdn:0.376 lr:1.5e-05 updt_s:0.492 data_s:0.050
+INFO 2026-02-03 12:36:18 ot_train.py:423 step:10K smpl:19K ep:58 epch:0.31 loss:0.040 grdn:0.372 lr:1.5e-05 updt_s:0.492 data_s:0.050
+INFO 2026-02-03 12:38:08 ot_train.py:423 step:10K smpl:20K ep:59 epch:0.31 loss:0.043 grdn:0.376 lr:1.4e-05 updt_s:0.497 data_s:0.050
+INFO 2026-02-03 12:39:57 ot_train.py:423 step:10K smpl:20K ep:60 epch:0.32 loss:0.042 grdn:0.369 lr:1.4e-05 updt_s:0.493 data_s:0.051
+INFO 2026-02-03 12:39:57 ot_train.py:443 Checkpoint policy after step 10000
+INFO 2026-02-03 12:41:44 ot_train.py:423 step:10K smpl:20K ep:61 epch:0.33 loss:0.042 grdn:0.374 lr:1.4e-05 updt_s:0.488 data_s:0.049
+INFO 2026-02-03 12:43:32 ot_train.py:423 step:10K smpl:21K ep:62 epch:0.33 loss:0.039 grdn:0.364 lr:1.3e-05 updt_s:0.488 data_s:0.049
+INFO 2026-02-03 12:45:24 ot_train.py:423 step:11K smpl:21K ep:64 epch:0.34 loss:0.041 grdn:0.372 lr:1.3e-05 updt_s:0.507 data_s:0.052
+INFO 2026-02-03 12:47:16 ot_train.py:423 step:11K smpl:22K ep:65 epch:0.35 loss:0.040 grdn:0.367 lr:1.3e-05 updt_s:0.507 data_s:0.051
+INFO 2026-02-03 12:49:05 ot_train.py:423 step:11K smpl:22K ep:66 epch:0.35 loss:0.043 grdn:0.380 lr:1.2e-05 updt_s:0.494 data_s:0.050
+INFO 2026-02-03 12:50:53 ot_train.py:423 step:11K smpl:22K ep:67 epch:0.36 loss:0.041 grdn:0.386 lr:1.2e-05 updt_s:0.491 data_s:0.051
+INFO 2026-02-03 12:52:41 ot_train.py:423 step:11K smpl:23K ep:68 epch:0.37 loss:0.043 grdn:0.380 lr:1.1e-05 updt_s:0.490 data_s:0.051
+INFO 2026-02-03 12:54:30 ot_train.py:423 step:12K smpl:23K ep:70 epch:0.37 loss:0.041 grdn:0.386 lr:1.1e-05 updt_s:0.491 data_s:0.050
+INFO 2026-02-03 12:56:18 ot_train.py:423 step:12K smpl:24K ep:71 epch:0.38 loss:0.039 grdn:0.368 lr:1.1e-05 updt_s:0.491 data_s:0.051
+INFO 2026-02-03 12:58:06 ot_train.py:423 step:12K smpl:24K ep:72 epch:0.38 loss:0.037 grdn:0.354 lr:1.0e-05 updt_s:0.489 data_s:0.051
+INFO 2026-02-03 12:58:06 ot_train.py:443 Checkpoint policy after step 12000
+INFO 2026-02-03 12:59:55 ot_train.py:423 step:12K smpl:24K ep:73 epch:0.39 loss:0.039 grdn:0.360 lr:1.0e-05 updt_s:0.491 data_s:0.051
+INFO 2026-02-03 13:01:46 ot_train.py:423 step:12K smpl:25K ep:74 epch:0.40 loss:0.044 grdn:0.379 lr:9.8e-06 updt_s:0.507 data_s:0.050
+INFO 2026-02-03 13:03:39 ot_train.py:423 step:13K smpl:25K ep:76 epch:0.40 loss:0.041 grdn:0.379 lr:9.4e-06 updt_s:0.514 data_s:0.050
+INFO 2026-02-03 13:05:32 ot_train.py:423 step:13K smpl:26K ep:77 epch:0.41 loss:0.039 grdn:0.362 lr:9.1e-06 updt_s:0.513 data_s:0.051
+INFO 2026-02-03 13:07:25 ot_train.py:423 step:13K smpl:26K ep:78 epch:0.42 loss:0.041 grdn:0.384 lr:8.8e-06 updt_s:0.513 data_s:0.050
+INFO 2026-02-03 13:09:18 ot_train.py:423 step:13K smpl:26K ep:79 epch:0.42 loss:0.038 grdn:0.368 lr:8.5e-06 updt_s:0.514 data_s:0.050
+INFO 2026-02-03 13:11:11 ot_train.py:423 step:13K smpl:27K ep:80 epch:0.43 loss:0.040 grdn:0.369 lr:8.2e-06 updt_s:0.514 data_s:0.050
+INFO 2026-02-03 13:13:04 ot_train.py:423 step:14K smpl:27K ep:82 epch:0.44 loss:0.040 grdn:0.371 lr:7.9e-06 updt_s:0.513 data_s:0.050
+INFO 2026-02-03 13:14:56 ot_train.py:423 step:14K smpl:28K ep:83 epch:0.44 loss:0.044 grdn:0.395 lr:7.6e-06 updt_s:0.512 data_s:0.050
+INFO 2026-02-03 13:16:49 ot_train.py:423 step:14K smpl:28K ep:84 epch:0.45 loss:0.043 grdn:0.385 lr:7.3e-06 updt_s:0.514 data_s:0.050
+INFO 2026-02-03 13:16:49 ot_train.py:443 Checkpoint policy after step 14000
+INFO 2026-02-03 13:18:42 ot_train.py:423 step:14K smpl:28K ep:85 epch:0.46 loss:0.039 grdn:0.379 lr:7.0e-06 updt_s:0.512 data_s:0.050
+INFO 2026-02-03 13:20:35 ot_train.py:423 step:14K smpl:29K ep:86 epch:0.46 loss:0.038 grdn:0.366 lr:6.7e-06 updt_s:0.514 data_s:0.050
+INFO 2026-02-03 13:22:27 ot_train.py:423 step:15K smpl:29K ep:88 epch:0.47 loss:0.045 grdn:0.403 lr:6.4e-06 updt_s:0.512 data_s:0.050
+INFO 2026-02-03 13:24:20 ot_train.py:423 step:15K smpl:30K ep:89 epch:0.47 loss:0.040 grdn:0.372 lr:6.2e-06 updt_s:0.514 data_s:0.050
+INFO 2026-02-03 13:26:13 ot_train.py:423 step:15K smpl:30K ep:90 epch:0.48 loss:0.041 grdn:0.381 lr:5.9e-06 updt_s:0.514 data_s:0.050
+INFO 2026-02-03 13:28:06 ot_train.py:423 step:15K smpl:30K ep:91 epch:0.49 loss:0.036 grdn:0.359 lr:5.7e-06 updt_s:0.513 data_s:0.050
+INFO 2026-02-03 13:29:59 ot_train.py:423 step:15K smpl:31K ep:92 epch:0.49 loss:0.035 grdn:0.357 lr:5.4e-06 updt_s:0.513 data_s:0.050
+INFO 2026-02-03 13:31:50 ot_train.py:423 step:16K smpl:31K ep:94 epch:0.50 loss:0.048 grdn:0.396 lr:5.2e-06 updt_s:0.503 data_s:0.051
+INFO 2026-02-03 13:33:39 ot_train.py:423 step:16K smpl:32K ep:95 epch:0.51 loss:0.038 grdn:0.368 lr:5.0e-06 updt_s:0.496 data_s:0.051
+INFO 2026-02-03 13:35:29 ot_train.py:423 step:16K smpl:32K ep:96 epch:0.51 loss:0.039 grdn:0.381 lr:4.8e-06 updt_s:0.497 data_s:0.051
+INFO 2026-02-03 13:35:29 ot_train.py:443 Checkpoint policy after step 16000
+INFO 2026-02-03 13:37:18 ot_train.py:423 step:16K smpl:32K ep:97 epch:0.52 loss:0.039 grdn:0.369 lr:4.5e-06 updt_s:0.494 data_s:0.051
+INFO 2026-02-03 13:39:08 ot_train.py:423 step:16K smpl:33K ep:98 epch:0.53 loss:0.039 grdn:0.369 lr:4.3e-06 updt_s:0.495 data_s:0.052
+INFO 2026-02-03 13:40:56 ot_train.py:423 step:17K smpl:33K ep:100 epch:0.53 loss:0.040 grdn:0.380 lr:4.2e-06 updt_s:0.492 data_s:0.051
+INFO 2026-02-03 13:42:45 ot_train.py:423 step:17K smpl:34K ep:101 epch:0.54 loss:0.034 grdn:0.353 lr:4.0e-06 updt_s:0.493 data_s:0.051
+INFO 2026-02-03 13:44:34 ot_train.py:423 step:17K smpl:34K ep:102 epch:0.55 loss:0.038 grdn:0.365 lr:3.8e-06 updt_s:0.492 data_s:0.051
+INFO 2026-02-03 13:46:24 ot_train.py:423 step:17K smpl:34K ep:103 epch:0.55 loss:0.042 grdn:0.384 lr:3.6e-06 updt_s:0.496 data_s:0.051
+INFO 2026-02-03 13:48:13 ot_train.py:423 step:17K smpl:35K ep:104 epch:0.56 loss:0.040 grdn:0.383 lr:3.5e-06 updt_s:0.492 data_s:0.052
+INFO 2026-02-03 13:50:02 ot_train.py:423 step:18K smpl:35K ep:106 epch:0.56 loss:0.043 grdn:0.386 lr:3.4e-06 updt_s:0.496 data_s:0.051
+INFO 2026-02-03 13:51:52 ot_train.py:423 step:18K smpl:36K ep:107 epch:0.57 loss:0.041 grdn:0.380 lr:3.2e-06 updt_s:0.495 data_s:0.051
+INFO 2026-02-03 13:53:40 ot_train.py:423 step:18K smpl:36K ep:108 epch:0.58 loss:0.037 grdn:0.360 lr:3.1e-06 updt_s:0.492 data_s:0.051
+INFO 2026-02-03 13:53:40 ot_train.py:443 Checkpoint policy after step 18000
+INFO 2026-02-03 13:55:31 ot_train.py:423 step:18K smpl:36K ep:109 epch:0.58 loss:0.038 grdn:0.368 lr:3.0e-06 updt_s:0.500 data_s:0.051
+INFO 2026-02-03 13:57:20 ot_train.py:423 step:18K smpl:37K ep:110 epch:0.59 loss:0.040 grdn:0.386 lr:2.9e-06 updt_s:0.494 data_s:0.052
+INFO 2026-02-03 13:59:09 ot_train.py:423 step:19K smpl:37K ep:112 epch:0.60 loss:0.040 grdn:0.391 lr:2.8e-06 updt_s:0.491 data_s:0.052
+INFO 2026-02-03 14:00:59 ot_train.py:423 step:19K smpl:38K ep:113 epch:0.60 loss:0.036 grdn:0.367 lr:2.7e-06 updt_s:0.496 data_s:0.052
+INFO 2026-02-03 14:02:48 ot_train.py:423 step:19K smpl:38K ep:114 epch:0.61 loss:0.043 grdn:0.394 lr:2.7e-06 updt_s:0.492 data_s:0.051
+INFO 2026-02-03 14:04:37 ot_train.py:423 step:19K smpl:38K ep:115 epch:0.62 loss:0.040 grdn:0.380 lr:2.6e-06 updt_s:0.493 data_s:0.051
+INFO 2026-02-03 14:06:26 ot_train.py:423 step:19K smpl:39K ep:116 epch:0.62 loss:0.043 grdn:0.390 lr:2.6e-06 updt_s:0.495 data_s:0.052
+INFO 2026-02-03 14:08:16 ot_train.py:423 step:20K smpl:39K ep:118 epch:0.63 loss:0.036 grdn:0.370 lr:2.5e-06 updt_s:0.497 data_s:0.051
+INFO 2026-02-03 14:10:06 ot_train.py:423 step:20K smpl:40K ep:119 epch:0.63 loss:0.036 grdn:0.364 lr:2.5e-06 updt_s:0.496 data_s:0.054
+INFO 2026-02-03 14:11:56 ot_train.py:423 step:20K smpl:40K ep:120 epch:0.64 loss:0.036 grdn:0.360 lr:2.5e-06 updt_s:0.497 data_s:0.053
+INFO 2026-02-03 14:11:56 ot_train.py:443 Checkpoint policy after step 20000
+INFO 2026-02-03 14:11:56 ot_train.py:514 End of training
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "/home/leaprobotics002/project/lerobot_upstream_ws/HIL-serl2/教程与副本/lerobot-main/src/lerobot/scripts/lerobot_train.py", line 532, in main
+    train()
+  File "/home/leaprobotics002/project/lerobot_upstream_ws/HIL-serl2/教程与副本/lerobot-main/src/lerobot/configs/parser.py", line 233, in wrapper_inner
+    response = fn(cfg, *args, **kwargs)
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/leaprobotics002/project/lerobot_upstream_ws/HIL-serl2/教程与副本/lerobot-main/src/lerobot/scripts/lerobot_train.py", line 519, in train
+    unwrapped_policy.push_model_to_hub(cfg, peft_model=unwrapped_policy)
+  File "/home/leaprobotics002/project/lerobot_upstream_ws/HIL-serl2/教程与副本/lerobot-main/src/lerobot/policies/pretrained.py", line 213, in push_model_to_hub
+    repo_id = api.create_repo(
+              ^^^^^^^^^^^^^^^^
+  File "/home/leaprobotics002/project/lerobot_upstream_ws/venv_gpu/lib/python3.12/site-packages/huggingface_hub/utils/_validators.py", line 114, in _inner_fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+  File "/home/leaprobotics002/project/lerobot_upstream_ws/venv_gpu/lib/python3.12/site-packages/huggingface_hub/hf_api.py", line 3753, in create_repo
+    r = get_session().post(path, headers=headers, json=json)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/leaprobotics002/project/lerobot_upstream_ws/venv_gpu/lib/python3.12/site-packages/requests/sessions.py", line 637, in post
+    return self.request("POST", url, data=data, json=json, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/leaprobotics002/project/lerobot_upstream_ws/venv_gpu/lib/python3.12/site-packages/requests/sessions.py", line 589, in request
+    resp = self.send(prep, **send_kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/leaprobotics002/project/lerobot_upstream_ws/venv_gpu/lib/python3.12/site-packages/requests/sessions.py", line 703, in send
+    r = adapter.send(request, **kwargs)
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/leaprobotics002/project/lerobot_upstream_ws/venv_gpu/lib/python3.12/site-packages/huggingface_hub/utils/_http.py", line 106, in send
+    raise OfflineModeIsEnabled(
+huggingface_hub.errors.OfflineModeIsEnabled: Cannot reach https://huggingface.co/api/repos/create: offline mode is enabled. To disable it, please unset the `HF_HUB_OFFLINE` environment variable.
+[Patch] Applied offline mode patch to lerobot.datasets.utils.get_repo_versions
+[Patch] Offline mode detected. Returning mock versions for seeedstudio123/pi05_merged_dataset
+The PI05 model is a direct port of the OpenPI implementation. 
+This implementation follows the original OpenPI structure for compatibility. 
+Original implementation: https://github.com/Physical-Intelligence/openpi
+Loading model from: pi05/base
+✓ Loaded state dict from model.safetensors
+Remapped: action_in_proj.bias -> model.action_in_proj.bias
+Remapped: action_in_proj.weight -> model.action_in_proj.weight
+Remapped: action_out_proj.bias -> model.action_out_proj.bias
+Remapped: action_out_proj.weight -> model.action_out_proj.weight
+Remapped: paligemma_with_expert.gemma_expert.lm_head.weight -> model.paligemma_with_expert.gemma_expert.lm_head.weight
+Remapped: paligemma_with_expert.gemma_expert.model.layers.0.input_layernorm.dense.bias -> model.paligemma_with_expert.gemma_expert.model.layers.0.input_layernorm.dense.bias
+Remapped: paligemma_with_expert.gemma_expert.model.layers.0.input_layernorm.dense.weight -> model.paligemma_with_expert.gemma_expert.model.layers.0.input_layernorm.dense.weight
+Remapped: paligemma_with_expert.gemma_expert.model.layers.0.mlp.down_proj.weight -> model.paligemma_with_expert.gemma_expert.model.layers.0.mlp.down_proj.weight
+Remapped: paligemma_with_expert.gemma_expert.model.layers.0.mlp.gate_proj.weight -> model.paligemma_with_expert.gemma_expert.model.layers.0.mlp.gate_proj.weight
+Remapped: paligemma_with_expert.gemma_expert.model.layers.0.mlp.up_proj.weight -> model.paligemma_with_expert.gemma_expert.model.layers.0.mlp.up_proj.weight
+Remapped 812 state dict keys
+Warning: Could not remap state dict keys: Error(s) in loading state_dict for PI05Policy:
+	Missing key(s) in state_dict: "model.paligemma_with_expert.paligemma.model.language_model.embed_tokens.weight". 

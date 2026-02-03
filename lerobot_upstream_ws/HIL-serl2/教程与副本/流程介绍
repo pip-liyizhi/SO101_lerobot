@@ -1,0 +1,103 @@
+最关键的区别：HIL-SERL 的训练流程与普通 LeRobot（如 ACT/Diffusion）不同。普通流程用 record.py 录数据，而 HIL-SERL 需要使用 gym_manipulator 脚本来处理实时奖励标记（Success/Failure）和人类干预。
+
+以下是基于 SO-100/101 机械臂在 LeRobot 环境下训练 HIL-SERL 的完整操作指南。
+
+第一步：环境与配置准备
+不要自己从零写配置，LeRobot 已经在 examples 或 configs 中预置了模板。
+
+找到核心配置文件：
+您需要在 lerobot/configs/ 下找到或创建三个关键文件（建议从 GitHub 的 lerobot-example-config-files 仓库参考）：
+
+env_config.json: 定义环境、机器人驱动 (SO-100)、相机和控制器映射。
+
+reward_classifier.json: 定义奖励模型的训练参数。
+
+policy_train.json: 定义 HIL-SERL (SAC) 策略的训练参数。
+
+修改 env_config.json 适配 SO-100：
+确保 robot 部分指向 SO-100 的配置，并且关键是要配置 teleop 部分，将手柄按键映射到 HIL-SERL 的特殊功能：
+
+Success Button: 标记当前为成功状态（奖励=1）。
+
+Failure Button: 标记当前为失败状态（奖励=0）。
+
+Intervention Button: 标记人类接管（用于后续策略训练）。
+
+第二步：数据采集 (Data Collection)
+注意：HIL-SERL 需要两类数据，必须按顺序采集。不要使用标准的 lerobot-record 命令，而是使用 gym_manipulator。
+
+1. 采集“正负样本” (用于训练奖励模型)
+这是为了教机器人什么是“好”什么是“坏”。
+
+操作：运行采集脚本，遥控机器人完成任务（按 Success 键）或故意制造失败（按 Failure 键）。
+
+命令：
+
+Bash
+python -m lerobot.rl.gym_manipulator \
+  --config_path path/to/env_config.json \
+  --mode record \
+  --dataset.repo_id <your_hf_id>/so100_reward_data \
+  --dataset.num_episodes 100
+建议采集 50-100 条数据，正负比例约为 1:1。
+
+2. 采集“成功演示” (用于策略初始化)
+这是为了给机器人一个初始的模仿对象 (Demo Buffer)。
+
+操作：再次运行脚本，只录制成功的轨迹。
+
+命令：
+
+Bash
+python -m lerobot.rl.gym_manipulator \
+  --config_path path/to/env_config.json \
+  --mode record \
+  --dataset.repo_id <your_hf_id>/so100_demos \
+  --dataset.num_episodes 20
+只需 20-30 条高质量演示即可。
+
+第三步：训练奖励模型 (Reward Classifier)
+在开始 RL 训练前，必须先确立“裁判”。
+
+命令：
+
+Bash
+python lerobot/scripts/train.py \
+  --config_path path/to/reward_classifier.json \
+  --dataset.repo_id <your_hf_id>/so100_reward_data
+验证：训练完成后，务必运行评估脚本，观察 Loss 是否下降，准确率是否超过 90%。
+
+第四步：HIL-SERL 策略训练 (Online Training)
+这是最核心的“人在回路”阶段。
+
+原理：脚本会加载您刚才录制的 20 条 Demo 初始化 Buffer，然后开始在线运行。
+
+操作流程：
+
+启动训练脚本。
+
+机器人开始自主尝试（初期会很笨）。
+
+人类干预 (Intervention)：当机器人要撞墙或卡住时，按下手柄的“干预键”（Intervention Button），接管控制，把它带回正轨，然后松开按键让它继续。
+
+持续循环：随着时间推移（约 30-60 分钟），您会发现需要干预的次数越来越少。
+
+命令：
+
+Bash
+python -m lerobot.rl.learner \
+  --config_path path/to/policy_train.json \
+  --dataset.repo_id <your_hf_id>/so100_demos \
+  --pretrained_reward_model_path outputs/reward_classifier/checkpoints/last
+(注意：具体命令可能根据 LeRobot 版本略有不同，请以 examples/ 下的 README 为准，核心是调用 learner 模块并加载奖励模型)
+
+重要避坑指南 (遵守命令1/2)
+评估 Bug：根据 Issue #2051，LeRobot 目前的 eval_policy.py 在评估 HIL-SERL 时可能存在 bug，导致评估分数极低（即使训练时表现很好）。建议直接观察训练过程中的成功率，不要过分依赖离线评估脚本。
+
+数据加载慢：如之前讨论，如果您在这一步遇到 1it/s，请检查 env_config.json 中是否启用了多线程数据加载 (num_workers > 0)。
+
+不要乱改核心：LeRobot 的 RL 代码封装较深（涉及 Actor/Learner 异步通信）。如果报错，先检查 json 配置文件中的路径和参数，通常是路径指错了。
+
+LeRobot HIL-SERL Training Workflow
+
+该视频直观展示了 HIL-SERL 的完整工作流，特别是如何进行“人类介入（Intervention）”这一关键操作，能帮助您理解在第四步中应该如何配合机器人训练。

@@ -1,0 +1,25 @@
+Diffusion Policy 部署复现状态
+==============================
+
+部署路径: project/lerobot/Diffusion Policy/
+环境: lerobot_upstream_ws/venv_gpu（与 ACT/Pi0.5 共用）
+状态: 已配置到可训练
+
+已就绪:
+- train_diffusion.sh：训练入口，使用 lerobot_train_enhanced.py + policy.type=diffusion
+- README.md：使用说明与故障排查
+- config_example.yaml：扩散策略配置参考
+- setup_env.sh：环境激活与 diffusion 可用性自检
+
+验证结果:
+- 环境中 DiffusionPolicy / DiffusionConfig 可正常导入
+- 训练管线可启动；数据集加载与 policy 构建正常
+- 若数据集多相机图像尺寸不一致会报错，需使用单相机或统一尺寸数据集
+
+推荐首次验证:
+- 使用单相机/同尺寸数据集，例如: lerobot/diffusion_pusht（PushT 单相机）
+  或本地/自建同尺寸多相机数据
+- 命令: export DATASET_REPO_ID=lerobot/diffusion_pusht && ./train_diffusion.sh
+  （或 STEPS=100 快速试跑）
+
+日期: 2026-01-29

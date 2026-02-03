@@ -1,0 +1,47 @@
+# Diffusion Policy 配置示例（LeRobot 风格）
+# 实际训练以命令行参数为准；本文件仅作参考
+
+# 数据集（与 ACT 共用格式）
+dataset:
+  repo_id: "seeedstudio123/task_Straighten_the_blue_cup_11rounds_clean"
+  video_backend: "pyav"
+
+# 策略：Diffusion Policy
+policy:
+  type: "diffusion"
+  device: "cuda"
+  push_to_hub: false
+
+  # 输入/输出（由数据集 meta 自动推断，一般无需改）
+  n_obs_steps: 2
+  horizon: 16
+  n_action_steps: 8
+
+  # 视觉
+  vision_backbone: "resnet18"
+  crop_shape: [84, 84]
+  use_separate_rgb_encoder_per_camera: false
+
+  # 扩散 Unet
+  down_dims: [512, 1024, 2048]
+  kernel_size: 5
+  n_groups: 8
+  diffusion_step_embed_dim: 128
+  use_film_scale_modulation: true
+
+  # 噪声调度
+  noise_scheduler_type: "DDPM"
+  num_train_timesteps: 100
+  beta_schedule: "squaredcos_cap_v2"
+  beta_start: 0.0001
+  beta_end: 0.02
+  prediction_type: "epsilon"
+  num_inference_steps: null   # 默认与 num_train_timesteps 一致
+
+# 训练
+training:
+  output_dir: "output"   # 相对本目录，或使用绝对路径
+  job_name: "diffusion_so101"
+  steps: 50000
+  batch_size: 32
+  num_workers: 4

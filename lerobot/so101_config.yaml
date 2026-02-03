@@ -1,0 +1,39 @@
+# SO101 平台配置模板
+# 根据你的实际硬件修改以下参数
+
+# Follower 机器人配置
+follower:
+  type: "so101_follower"
+  port: "/dev/ttyUSB0"  # 修改为你的实际端口
+  id: "my_so101_follower"  # 唯一标识符
+  baudrate: 1000000  # 波特率
+  
+  # 电机配置（6个关节）
+  motors:
+    - id: 1  # shoulder_pan
+    - id: 2  # shoulder_lift
+    - id: 3  # elbow
+    - id: 4  # wrist_1
+    - id: 5  # wrist_2
+    - id: 6  # gripper
+  
+  # 摄像头配置（可选）
+  cameras:
+    front:
+      type: "opencv"
+      index_or_path: 0
+      width: 640
+      height: 480
+      fps: 30
+
+# Leader 遥操作设备配置
+leader:
+  type: "so101_leader"
+  port: "/dev/ttyUSB1"  # 修改为你的实际端口
+  id: "my_so101_leader"  # 唯一标识符
+  baudrate: 1000000  # 波特率
+
+# 使用说明:
+# 1. 修改端口号（使用 lerobot-find-motors-bus-port 查找）
+# 2. 运行校准: lerobot-calibrate --robot.type=so101_follower --robot.port=YOUR_PORT
+# 3. 测试遥操作: lerobot-teleoperate --robot.type=so101_follower --teleop.type=so101_leader

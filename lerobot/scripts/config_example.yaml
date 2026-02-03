@@ -1,0 +1,91 @@
+# LeRobot 配置文件示例
+# 用于模型训练和部署
+
+# 数据集配置
+dataset:
+  repo_id: "lerobot/aloha_mobile_cabinet"  # 你的数据集 ID
+  # 或使用本地路径
+  # local_path: "/path/to/local/dataset"
+
+# 策略配置
+policy:
+  type: "act"  # 或 "pi05"
+  
+  # ACT 配置
+  act:
+    # 模型架构参数
+    hidden_dim: 512
+    num_layers: 8
+    num_heads: 8
+    chunk_size: 100  # 动作块大小
+    attention_dropout: 0.1
+    
+  # Pi 0.5 配置
+  pi05:
+    pretrained_path: "lerobot/pi05_base"
+    dtype: "bfloat16"  # 或 "float16", "float32"
+    compile_model: true
+    gradient_checkpointing: true
+    freeze_vision_encoder: false
+    train_expert_only: false
+
+# 训练配置
+training:
+  output_dir: "outputs/train"
+  job_name: "my_training"
+  device: "cuda"  # 或 "cpu"
+  batch_size: 8
+  num_epochs: 100
+  learning_rate: 1e-4
+  steps: 3000  # 对于 Pi 0.5
+  save_frequency: 1000  # 每多少步保存一次
+
+# 评估配置
+evaluation:
+  env:
+    type: "libero"  # 或你的仿真环境
+    task: "libero_object"
+  n_episodes: 10
+
+# 部署配置
+deployment:
+  frequency: 10.0  # 控制频率 (Hz)
+  max_steps: null  # null 表示无限循环
+  action_smoothing:
+    enabled: true
+    alpha: 0.5  # 平滑系数 (0-1)
+  action_clipping:
+    enabled: true
+    # 需要根据你的机器人设置
+    # min: [-1.0, -1.0, ...]
+    # max: [1.0, 1.0, ...]
+
+# 机器人配置
+robot:
+  type: "my_robot"  # 你的机器人类型
+  # 端口配置（根据你的硬件调整）
+  port: "/dev/ttyUSB0"
+  baudrate: 1000000
+  
+  # 相机配置
+  cameras:
+    main:
+      index: 0
+      width: 640
+      height: 480
+      fps: 30
+  
+  # 关节配置
+  joints:
+    count: 7  # 关节数量
+    # 位置限制（根据实际机器人调整）
+    position_min: [-3.14, -3.14, -3.14, -3.14, -3.14, -3.14, -3.14]
+    position_max: [3.14, 3.14, 3.14, 3.14, 3.14, 3.14, 3.14]
+    # 速度限制
+    velocity_max: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+
+# Wandb 配置（可选）
+wandb:
+  enable: true
+  project: "lerobot-deployment"
+  entity: null  # 你的 wandb 用户名或组织

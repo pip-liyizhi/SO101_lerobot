@@ -1,0 +1,89 @@
+{
+  "env": {
+    "type": "gym_manipulator",
+    "name": "real_robot",
+    "fps": 10,
+    "processor": {
+      "control_mode": "leader",
+      "observation": {
+        "add_joint_velocity_to_observation": false,
+        "add_current_to_observation": false,
+        "display_cameras": false
+      },
+      "image_preprocessing": {
+        "crop_params_dict": {},
+        "resize_size": [128, 128]
+      },
+      "gripper": {
+        "use_gripper": true,
+        "gripper_penalty": 0.0
+      },
+      "reset": {
+        "fixed_reset_joint_positions": null,
+        "reset_time_s": 5.0,
+        "control_time_s": 20.0,
+        "terminate_on_success": false
+      },
+      "inverse_kinematics": {
+        "urdf_path": "/home/leaprobotics002/project/lerobot_upstream_ws/assets/so101_official/so101_new_calib.urdf",
+        "target_frame_name": "gripper_frame_link",
+        "end_effector_bounds": {
+          "min": [0.16, -0.08, 0.03],
+          "max": [0.24, 0.2, 0.1]
+        },
+        "end_effector_step_sizes": {
+          "x": 0.02,
+          "y": 0.02,
+          "z": 0.02
+        },
+        "position_weight": 1.0,
+        "orientation_weight": 0.01,
+        "leader_to_follower_scale": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        "leader_to_follower_offset": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+      },
+      "reward_classifier": null,
+      "max_gripper_pos": 100.0
+    },
+    "robot": {
+      "type": "so101_follower",
+      "port": "/dev/ttyACM0",
+      "id": "my_awesome_follower_arm",
+      "cameras": {
+        "front": {
+          "type": "opencv",
+          "index_or_path": "/dev/video0",
+          "width": 640,
+          "height": 480,
+          "fps": 30,
+          "warmup_s": 3
+        },
+        "side": {
+          "type": "opencv",
+          "index_or_path": "/dev/video2",
+          "width": 640,
+          "height": 480,
+          "fps": 30,
+          "fourcc": "MJPG",
+          "warmup_s": 2
+        }
+      }
+    },
+    "teleop": {
+      "type": "so101_leader",
+      "port": "/dev/ttyACM1",
+      "id": "my_awesome_leader_arm",
+      "use_degrees": true
+    },
+    "task": "pick_and_lift"
+  },
+  "dataset": {
+    "repo_id": "seeedstudio123/hilserl_demo",
+    "root": null,
+    "task": "pick_and_lift",
+    "num_episodes_to_record": 15,
+    "replay_episode": 0,
+    "push_to_hub": false
+  },
+  "mode": "record",
+  "device": "cpu"
+}

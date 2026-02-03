@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.so.*
+
+# IDE
+.vscode/
+.idea/
+.DS_Store
+
+# Environments
+venv/
+env/
+**/venv/
+**/venv_gpu/
+**/env/
+
+# Models & Weights
+*.pth
+*.pt
+*.ckpt
+*.safetensors
+*.h5
+*.onnx
+
+# Data & Media
+*.mp4
+*.avi
+*.mov
+*.mkv
+*.parquet
+*.arrow
+
+# Logs
+*.log
+**/logs/
+
+# Output directories
+**/outputs/
+**/output/
+**/wandb/

@@ -1,0 +1,21 @@
+ACT 复现状态（基于 Seeed 教程）
+
+目标
+- 复现 ACT 训练流程，并将模型输出保存到本目录。
+
+当前状态（未开始训练）
+- 数据集未指定，无法启动训练。
+- 训练命令与输出目录已准备，等待你给出数据集 repo_id。
+
+需要你提供
+- 数据集 repo_id（例如：seeedstudio123/test 或 ${HF_USER}/so101_test）
+
+训练输出位置
+- /home/leaprobotics002/project/lerobot/act/output
+
+训练脚本
+- /home/leaprobotics002/project/lerobot/act/train_act.sh
+
+说明
+- 训练会使用 venv_gpu：/home/leaprobotics002/project/lerobot_upstream_ws/venv_gpu
+- 训练开始后，我会把“复现过程记录”和“训练日志摘要”写回本目录。
